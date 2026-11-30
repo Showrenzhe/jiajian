@@ -10,31 +10,23 @@ function estimatedBytes(plan) {
   return Math.ceil(plan.duration * (20000 + (width * height * plan.fps * 0.09) / 8));
 }
 
-async function checkExportDirectory(directory, plans, signal) {
-  if (!path.isAbsolute(directory)) throw Error('导出目录无效。');
-  const files = new Set();
-  for (const plan of plans) {
-    const add = (asset) => {
-      if (asset?.path) files.add(asset.path);
-    };
-    add(plan.asset);
-    add(plan.narration);
-    add(plan.music);
-    add(plan.cover?.asset);
-    for (const clip of plan.clips ?? []) {
-      add(clip.narration);
-      for (const part of clip.visuals ?? [clip]) {
-        add(part.asset);
-        add(part.look?.backgroundAsset);
-        add(part.look?.lutAsset);
-      }
-    }
-    for (const layer of plan.layers ?? []) {
-      add(layer.asset);
-      add(layer.look?.backgroundAsset);
-      add(layer.look?.lutAsset);
-    }
+// Walk nested visual cycles, LUTs and packaging as well as the primary tracks.
+function planAssets(plan) {
+  const assets = [];
+  const seen = new Set();
+  function visit(value) {
+    if (!value || typeof value !== 'object' || seen.has(value)) return;
+    seen.add(value);
+    if (typeof value.path === 'string') assets.push(value);
+    for (const child of Object.values(value)) visit(child);
   }
+  visit(plan);
+  return assets;
+}
+
+async function checkExportDirectory(directory, plans, signal, concurrency = 1) {
+  if (!path.isAbsolute(directory)) throw Error('导出目录无效。');
+  const files = new Set(plans.flatMap(planAssets).map(asset => asset.path));
   const missing = [];
   const paths = [...files];
   for (let i = 0; i < paths.length; i += 12) {
@@ -46,6 +38,10 @@ async function checkExportDirectory(directory, plans, signal) {
     );
   }
   if (missing.length) throw Error('导出素材缺失，请重新定位：\n' + missing.join('\n'));
+  await checkExportSpace(directory,plans.map(estimatedBytes),concurrency);
+}
+
+async function checkExportSpace(directory, sizes, concurrency) {
   let probe;
   try {
     probe = await fs.mkdtemp(path.join(directory, '.jj-check-'));
@@ -55,8 +51,8 @@ async function checkExportDirectory(directory, plans, signal) {
   } finally {
     if (probe) await fs.rm(probe, { recursive: true, force: true });
   }
-  const sizes = plans.map(estimatedBytes);
-  const required = sizes.reduce((sum, n) => sum + n, 0) + Math.max(0, ...sizes);
+  const temp = sizes.sort((a,b) => b-a).slice(0, concurrency);
+  const required = [...sizes, ...temp].reduce((sum, n) => sum + n, 0);
   const stats = await fs.statfs(directory, { bigint: true });
   const free = Number(stats.bavail * stats.bsize);
   if (free < required)
@@ -64,4 +60,4 @@ async function checkExportDirectory(directory, plans, signal) {
       `预计导出和临时文件需要 ${Math.ceil(required / 1048576)} MiB，目录剩余 ${Math.floor(free / 1048576)} MiB。请选择其他目录。`,
     );
 }
-module.exports = { estimatedBytes, checkExportDirectory };
+module.exports = { estimatedBytes, checkExportDirectory, checkExportSpace, planAssets };

@@ -14,6 +14,7 @@ const smoke = [
   'narration-trim-desktop.cjs',
   'music-mix-desktop.cjs',
   'seed-batch-desktop.cjs',
+  'export-queue-desktop.cjs',
   'software-update-desktop.cjs',
   goldenFrames,
 ];

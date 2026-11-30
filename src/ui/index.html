@@ -79,6 +79,8 @@
   <script src="./editor-text.js" defer></script>
   <script src="./material-folders.js" defer></script>
   <script src="./workspace-toast.js" defer></script>
+  <script src="./export-formats.js" defer></script>
+  <script src="./export-settings.js" defer></script>
   <script src="./app.js" defer></script>
 </head>
 <body>
@@ -244,6 +246,7 @@
           </section>
           <section id="recent-work" class="recent-work" aria-labelledby="recent-heading">
             <h2 id="recent-heading" tabindex="-1">最近导出</h2>
+            <button type="button" id="export-recovery-entry" class="home-outline" aria-haspopup="dialog" hidden>继续未完成的导出</button>
             <button type="button" class="home-outline" id="rename-outputs" disabled>重命名所选作品</button>
             <p id="history-status" role="status"></p>
             <ul id="history-list"></ul>
@@ -857,6 +860,7 @@
         <section class="panel editor-output" aria-label="合成与导出">
           <div class="export-actions" role="group" aria-label="预览与导出">
             <button type="button" id="prepare-preview" class="secondary" disabled>生成预览</button>
+            <button type="button" id="export-settings-entry" class="secondary" aria-haspopup="dialog" title="导出设置" aria-label="导出设置"><svg class="ui-icon" aria-hidden="true"><use href="#icon-settings"></use></svg><span>导出设置</span></button>
             <button type="button" id="start-export" class="primary" disabled>导出</button>
             <button type="button" id="cancel-export" class="secondary" hidden>取消导出</button>
           </div>
@@ -875,6 +879,34 @@
 
   <div id="cloud-tts-workspace"></div>
   <div id="cloud-tts-settings-workspace"></div>
+  <dialog id="export-settings-dialog" class="cloud-settings-dialog" aria-labelledby="export-settings-title">
+    <header class="cloud-settings-heading"><h2 id="export-settings-title" tabindex="-1" autofocus>导出设置</h2></header>
+    <div class="cloud-settings-body">
+      <fieldset id="export-preferences" disabled>
+        <label class="cloud-settings-field">输出预设<select id="export-preset"></select></label>
+        <p id="export-output-format" class="cloud-settings-muted" aria-live="polite"></p>
+        <label class="cloud-settings-field">视频编码器<select id="export-encoder">
+          <option value="libx264">软件 H.264（x264）</option><option value="h264_nvenc">NVIDIA NVENC</option>
+          <option value="h264_qsv">Intel Quick Sync</option><option value="h264_amf">AMD AMF</option>
+        </select></label>
+        <label class="export-concurrency">同时导出条数<input id="export-concurrency" type="number" min="1" max="256" step="1" required></label>
+        <label class="cloud-settings-check"><input id="export-sidecar" type="checkbox">在每条混剪成片旁保存组合信息（JSON）</label>
+      </fieldset>
+      <section id="export-recovery" aria-labelledby="export-recovery-heading" hidden>
+        <h3 id="export-recovery-heading">未完成的导出</h3>
+        <ul id="export-queue-list"></ul>
+      </section>
+      <p id="export-settings-status" role="status" hidden></p>
+      <progress id="export-resume-progress" max="1" hidden aria-label="恢复导出进度"></progress>
+      <ul id="export-resume-results" class="results"></ul>
+    </div>
+    <footer class="cloud-settings-actions">
+      <button type="button" id="export-settings-close">关闭</button>
+      <button type="button" id="export-resume-cancel" hidden>取消导出</button>
+      <button type="button" id="export-settings-preview" hidden>预览所选</button>
+      <button type="button" id="export-settings-save" class="primary" disabled>应用设置</button>
+    </footer>
+  </dialog>
   <dialog id="update-dialog" class="cloud-settings-dialog" aria-labelledby="update-title">
     <header class="cloud-settings-heading"><h2 id="update-title" tabindex="-1" autofocus>软件更新</h2></header>
     <div class="cloud-settings-body">

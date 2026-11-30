@@ -1,4 +1,5 @@
 'use strict';
+const {exportQueue:queueMessages}=require('./ui/messages-zh-cn.js');
 
 const { app, BrowserWindow, dialog, ipcMain, nativeTheme, net, powerMonitor, protocol, safeStorage, session, shell } = require('electron');
 const { createHash, randomUUID } = require('node:crypto');
@@ -37,13 +38,15 @@ const { createCreativeSettings, runCreative } = require('./creative-service.cjs'
 const { createWaveformCache } = require('./waveform-cache.cjs');
 const { createPerformanceCache } = require('./performance-cache.cjs');
 const { createAppUpdates } = require('./app-updates.cjs');
-const { checkExportDirectory } = require('./export-preflight.cjs');
+const { planAssets } = require('./export-preflight.cjs');
+const { createExportQueue,settings:exportSettings } = require('./export-queue.cjs');
+const { applyExportPreset } = require('./export-presets.cjs');
 const { isLocalPath, isMaterialPath, isSharedMaterialPath, materialPathKey, checkedMaterialPath } = require('./material-path.cjs');
 
 const vendorPath = require('./vendor-path.cjs');
 const scheme = 'sd-workbench';
 const page = `${scheme}://app/index.html`;
-const uiFiles = new Set(['/index.html', '/app.js', '/styles.css', '/dialog-focus.js', '/creative-service.js', '/script-workspace.js', '/script-workspace.css',
+const uiFiles = new Set(['/export-formats.js', '/export-settings.js', '/index.html', '/app.js', '/styles.css', '/dialog-focus.js', '/creative-service.js', '/script-workspace.js', '/script-workspace.css',
   '/editor-text.js', '/text-presets.js', '/caption-inspector.js', '/caption-layout.js', '/caption-inspector.css', '/audio-tools.js', '/waveform.js', '/narration-trim.js', '/music-mix.js', '/draft-music.js', '/batch-variations.js', '/voice-alignment.js', '/draft-transport.js',
   '/track-organizer.js', '/cover-editor.js', '/visual-editor.js', '/batch-edit.js',
   '/editor-controls.js', '/material-library-view.js', '/timeline-packaging-state.js', '/timeline.js', '/timeline-edit-controls.js', '/timeline-selection.js', '/timeline.css', '/cut-filmstrip.js', '/cut-picture-view.js', '/video-cut-timeline.js', '/cut-track.js', '/cut-track.css', '/layer-motion.js', '/layer-motion.css', '/subprojects.js',
@@ -403,25 +406,14 @@ async function launchDesktop({
   }
 
   async function checkPlanFolderFiles(plans, signal) {
-    const origins = new Set();
-    for (const plan of plans) {
-      const sources = plan.kind === 'montage'
-        ? plan.clips.flatMap((clip) => (clip.visuals ?? [clip]).map(({ asset }) => asset)) : [plan.asset];
-      if (plan.narration) sources.push(plan.narration);
-      if (plan.music) sources.push(plan.music);
-      for (const clip of plan.clips ?? []) if (clip.narration) sources.push(clip.narration);
-      for (const layer of plan.layers ?? []) if (layer.asset) sources.push(layer.asset);
-      for (const layer of plan.layers ?? []) if (layer.look?.backgroundAsset) sources.push(layer.look.backgroundAsset);
-      if (plan.cover?.asset) sources.push(plan.cover.asset);
-      for (const clip of plan.clips??[]) for (const part of clip.visuals??[clip]) if(part.look?.backgroundAsset)sources.push(part.look.backgroundAsset);
-      for (const asset of sources) {
-        const record = planAssetOrigin(asset);
-        if (record) origins.add(record);
+    const verified=new Set();
+    for (const plan of plans) for (const asset of planAssets(plan)) {
+      signal.throwIfAborted();
+      const origin=planAssetOrigin(asset);
+      if(origin && !verified.has(origin)) {
+        await checkedMaterialPath(origin);
+        verified.add(origin);
       }
-    }
-    for (const record of origins) {
-      if (signal.aborted) return;
-      await checkedMaterialPath(record);
     }
   }
 
@@ -844,7 +836,7 @@ async function launchDesktop({
     if(job||pickerOpen)throw new Error('请先完成当前操作。');
     pickerOpen=true;
     try{
-      const result=await renameOutputs(dataDirectory,recent,files,prefix);
+      const result=await renameOutputs(dataDirectory,recent,files,prefix,exportQueue.recordRenames);
       for(const {from,to,name} of result.changes) {
         published.delete(from);published.add(to);
         for(const [id,asset] of catalog)if(asset.path===from){
@@ -1553,7 +1545,10 @@ async function launchDesktop({
     try{
       const reply=await dialogs.showOpenDialog(win,{title:'导入 LUT',properties:['openFile'],filters:[{name:'三维 LUT',extensions:['cube']}]});
       if(reply.canceled || !reply.filePaths.length)return null;
-      const asset=await inspectLut(reply.filePaths[0]);const key=assetPathKey('lut',asset.path);
+      const selected=reply.filePaths[0];
+      if(isSharedMaterialPath(selected))await checkedMaterialPath({path:selected,root:selected,kind:'lut'});
+      const asset=await inspectLut(selected);const key=assetPathKey('lut',asset.path);
+      if(isSharedMaterialPath(selected))await rememberMaterialGrant(sharedFileGrantDirectory,selected);
       let id=lookupByPath.get(key);
       if(!id){id=randomUUID();catalog.set(id,asset);lookupByPath.set(key,id);}
       return {id,kind:'lut',name:asset.name};
@@ -1821,6 +1816,54 @@ async function launchDesktop({
     return {id:previewBatch.id,entries:previewBatch.entries,batchSummary};
   }
 
+  const exportQueue=createExportQueue(dataDirectory,{
+    appVersion:app.getVersion(),render:require('./media.cjs').renderExportFile,
+    origin(asset) {
+      const source=planAssetOrigin(asset);
+      return source ? {root:source.root,kind:source.kind,folder:source.depth>0} : null;
+    },
+    async authorize(record) {
+      const root=record.origin?.root??record.path;
+      if(record.origin?.folder) {
+        const selected=await fs.readFile(path.join(folderGrantDirectory,materialSourceKey(root)),'utf8').catch(()=>'');
+        if(!selected || materialPathKey(selected)!==materialPathKey(root))throw Error(queueMessages.grantFolder);
+      }
+      if(isSharedMaterialPath(record.path))await resolveOutputFile(record.path);
+      await checkedMaterialPath({path:record.path,root,kind:record.kind});
+    },
+    async relocate(record) {
+      const renamed=await resolveOutput(recent,record.path);
+      if(renamed!==record.path && materialPathKey(path.dirname(renamed))===materialPathKey(path.dirname(record.path))) {
+        return {path:renamed,kind:record.kind,origin:{root:renamed,kind:record.kind,folder:false}};
+      }
+      const picked=await dialogs.showOpenDialog(win,{title:queueMessages.relocateTitle+path.basename(record.path),properties:['openFile']});
+      if(picked.canceled || !picked.filePaths[0])return null;
+      const file=picked.filePaths[0];
+      await checkedMaterialPath({path:file,root:file,kind:record.kind});
+      if(isSharedMaterialPath(file))await rememberMaterialGrant(sharedFileGrantDirectory,file);
+      return {path:file,kind:record.kind,origin:{root:file,kind:record.kind,folder:false}};
+    },
+    async chooseSidecar(destination) {
+      const picked=await dialogs.showSaveDialog(win,{title:queueMessages.saveSidecarTitle,defaultPath:destination.replace(/\.json$/i,'-2.json'),
+        filters:[{name:'JSON',extensions:['json']}]});
+      return picked.canceled?null:picked.filePath;
+    },
+    async remember(files) {
+      for(const file of files)published.add(file.path);
+      await remember(dataDirectory,recent,files);
+    },
+  });
+  const exportProgress=data=>{if(!win.isDestroyed())win.webContents.send('workbench:progress',data);};
+  handle('workbench:get-export-settings',()=>exportQueue.getSettings());
+  handle('workbench:save-export-settings',input=>exportQueue.saveSettings(input));
+  handle('workbench:get-export-queue',()=>exportQueue.list());
+  handle('workbench:resume-export-queue',async({id}={})=>{
+    if(job||pickerOpen)throw Error('请先完成当前操作。');
+    job=new AbortController();
+    try{return await exportQueue.run(id,{signal:job.signal,onUpdate:exportProgress});}
+    finally{finishJob();}
+  });
+
   handle('workbench:prepare-preview', async (request) => {
     if (job || pickerOpen) throw new Error('请先完成当前操作。');
     job = new AbortController();
@@ -1857,8 +1900,9 @@ async function launchDesktop({
       if (job.signal.aborted) return null;
       await discardPreview();
       directory = await fs.mkdtemp(path.join(os.tmpdir(), 'sd-workbench-preview-'));
+      const options=exportSettings(value?.exportOptions,await exportQueue.getSettings());
       const result = await exportBatch(plans, directory, {
-        signal: job.signal,
+        exportOptions:options, signal: job.signal,
         onUpdate: ({ fraction }) => {
           if (!win.isDestroyed()) win.webContents.send('workbench:progress', { kind: 'preview', fraction, index, count: 1 });
         },
@@ -1904,14 +1948,12 @@ async function launchDesktop({
       if (selection.canceled) return null;
       await checkPlanFolderFiles(plans, signal);
       exportDiagnostic = { phase: 'preflight', count: plans.length };
-      await checkExportDirectory(selection.filePaths[0], plans, signal);
-      exportDiagnostic.phase = 'encoding';
-      const result = await exportBatch(plans, selection.filePaths[0], {
-        signal,
-        onUpdate: (data) => {
-          if (!win.isDestroyed()) win.webContents.send('workbench:progress', data);
-        },
-      });
+      const options=exportSettings(value?.exportOptions,await exportQueue.getSettings());
+      const frozen=plans.map(plan=>applyExportPreset(plan,options.preset));
+      const id=await exportQueue.create(frozen,selection.filePaths[0],{exportSettings:options,indices:chosen?.indices,
+        batchRandom:renderConfig?.batchRandom,signal});
+      exportDiagnostic.phase='encoding';
+      const result=await exportQueue.run(id,{signal,onUpdate:exportProgress,initial:true});
       if (plans.batchSummary) result.batchSummary = plans.batchSummary;
       for (const file of result.results) published.add(file.path);
       exportDiagnostic = { phase: result.cancelled ? 'cancelled' : 'finished', count: plans.length,
@@ -1922,13 +1964,6 @@ async function launchDesktop({
           if (Notification.isSupported()) new Notification({title:'佳剪导出完成',
             body:`已保存 ${result.results.length} 条${result.failures.length ? '，失败 '+result.failures.length+' 条' : ''}。`}).show();
         } catch { /* A system notification is optional after the files have been saved. */ }
-      }
-      if (result.results.length) {
-        try {
-          await remember(dataDirectory, recent, result.results);
-        } catch {
-          result.historyWarning = '成片已保存。工作台暂时无法写入最近作品记录。';
-        }
       }
       return result;
     } catch (error) {

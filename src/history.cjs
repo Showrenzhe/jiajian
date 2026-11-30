@@ -4,9 +4,10 @@ const { randomUUID } = require('node:crypto');
 const fs = require('node:fs/promises');
 const path = require('node:path');
 const { constants } = require('node:fs');
+const {fingerprint,equal,fileIdentity,absent}=require('./export-queue-files.cjs');
 
 const historyLimit = 60;
-const outputName = /^(?:混剪-\d{14}-\d{2}(?:-\d+)?\.mp4|提取音频-\d{14}-\d{2}(?:-\d+)?\.mp3)$/;
+const outputName = /^(?:混剪-(?:[^\\/:*?"<>|\x00-\x1f]{1,60}-)?\d{14}-\d{2,4}(?:-\d+)?\.mp4|提取音频-\d{14}-\d{2,4}(?:-\d+)?\.mp3)$/;
 const redirects=Symbol('previous output paths');
 function safeName(name) {
   return typeof name==='string' && name.length>0 && name.length<=150 && !/[\\/:*?"<>|\x00-\x1F]/.test(name)
@@ -36,8 +37,12 @@ async function readHistory(directory) {
 
 async function remember(directory, history, results) {
   const createdAt = new Date().toISOString();
-  const entries = results.map(({ name, path: file }) => ({ name, path: file, createdAt }));
-  const rows=[...entries.reverse(),...history].slice(0,historyLimit);
+  const entries = results.filter(item=>!item.entryId || !history.some(row=>row.entryId===item.entryId))
+    .map(({ name, path: file, entryId,batchId }) => ({ name, path: file, createdAt, ...(entryId && {entryId,batchId}) }));
+  const pairs=new Map(results.filter(item=>item.entryId&&item.pairedSidecar).map(item=>[item.entryId,item.pairedSidecar]));
+  if (!entries.length && !pairs.size) return;
+  const rows=[...entries.reverse(),...history].slice(0,historyLimit).map(row=>
+    pairs.has(row.entryId) ? {...row,pairedSidecar:pairs.get(row.entryId)} : row);
   await persist(directory,rows,history[redirects]);
   history.splice(0,history.length,...rows);
 }
@@ -52,7 +57,7 @@ async function persist(directory,rows,paths) {
     await fs.rm(pending, { force: true });
   }
 }
-async function renameOutputs(directory,history,files,prefix) {
+async function renameOutputs(directory,history,files,prefix,recordRenames) {
   if(!safeName(prefix)||!Array.isArray(files)||files.length<1||files.length>historyLimit||new Set(files).size!==files.length)throw new Error('请选择作品并输入有效的新名称。');
   const changes=files.map((file,i)=>{
     const row=history.find(item=>item.path===file);
@@ -63,24 +68,51 @@ async function renameOutputs(directory,history,files,prefix) {
   }).filter(c=>c.from!==c.to);
   const created=[];
   const paths=new Map(history[redirects]);
+  const jsonName=file=>file.slice(0,-path.extname(file).length)+'.json';
+  async function sameSidecar(file,proof) {
+    if(!proof || await fileIdentity(file).catch(absent)!==proof.identity)return false;
+    return equal(await fingerprint(file),proof);
+  }
+  async function linkExclusive(from,to) {
+    try {await fs.link(from,to);}
+    catch(error) {
+      if(error.code==='EEXIST')throw new Error('同名文件已存在：'+path.basename(to));
+      if(!['EPERM','ENOSYS','ENOTSUP','EACCES','EXDEV','EINVAL'].includes(error.code))throw error;
+      await fs.copyFile(from,to,constants.COPYFILE_EXCL);
+    }
+    created.push({file:to,identity:await fileIdentity(to)});
+  }
   try {
     for(const c of changes){
       const info=await fs.lstat(c.from);if(!info.isFile())throw new Error('成片文件已移动。');
-      try{await fs.link(c.from,c.to);}catch(e){
-        if(e.code==='EEXIST')throw new Error('同名文件已存在：'+c.name);
-        if(!['EPERM','ENOSYS','ENOTSUP','EACCES','EXDEV','EINVAL'].includes(e.code))throw e;
-        await fs.copyFile(c.from,c.to,constants.COPYFILE_EXCL);
+      await linkExclusive(c.from,c.to);
+      if(await sameSidecar(jsonName(c.from),c.row.pairedSidecar)) {
+        await linkExclusive(jsonName(c.from),jsonName(c.to));
+        c.pairedSidecar={...c.row.pairedSidecar,identity:await fileIdentity(jsonName(c.to))};
       }
-      created.push(c.to);
       for(const [old,current] of paths)if(current===c.from)paths.set(old,c.to);
       paths.set(c.from,c.to);paths.delete(c.to);
     }
-    const rows=history.map(row=>{const c=changes.find(change=>change.row===row);return c?{...row,name:c.name,path:c.to,originalName:row.originalName??row.name}:row;});
+    const rows=history.map(row=>{
+      const c=changes.find(change=>change.row===row);
+      return c?{...row,name:c.name,path:c.to,originalName:row.originalName??row.name,pairedSidecar:c.pairedSidecar}:row;
+    });
+    await recordRenames?.(changes);
     await persist(directory,rows,paths);
     history.splice(0,history.length,...rows);history[redirects]=paths;
-  }catch(error){await Promise.all(created.map(file=>fs.unlink(file).catch(()=>{})));throw error;}
+  }catch(error){
+    for(const copy of created) {
+      if(copy.identity && await fileIdentity(copy.file).catch(absent)===copy.identity)await fs.unlink(copy.file).catch(()=>{});
+    }
+    throw error;
+  }
   const retained=[];
-  for(const c of changes)try{await fs.unlink(c.from);}catch{retained.push(c.from);}
+  for(const c of changes){
+    try{await fs.unlink(c.from);}catch{retained.push(c.from);}
+    if(c.pairedSidecar && await sameSidecar(jsonName(c.from),c.row.pairedSidecar)) {
+      try{await fs.unlink(jsonName(c.from));}catch{retained.push(jsonName(c.from));}
+    }
+  }
   return {changes:changes.map(({from,to,name})=>({from,to,name})),retained};
 }
 async function resolveOutput(history,file){

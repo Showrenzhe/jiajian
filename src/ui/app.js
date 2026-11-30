@@ -2889,6 +2889,8 @@ function updateControls(group, keepDraftPlayback = false) {
     $('#priority-help').textContent = '口播保持原速。画面比口播长时裁短，画面比口播短时慢放至口播结束。';
   }
   $('#prepare-preview').hidden = audioMode;
+  $('#export-settings-entry').hidden = audioMode;
+  $('#export-settings-entry').disabled = busy;
   presentEditorCommand($('#prepare-preview'),'prepare-preview',{visible:true});
   $('#start-export').disabled = busy || (audioMode ? audioTargets.length === 0 : previewBatch ? previewBatch.selected.size === 0 : !validMontage);
   presentEditorCommand($('#start-export'),'start-export',{visible:true});
@@ -3529,6 +3531,7 @@ function openCloudTtsSettings({ showAppearance = false } = {}) {
     performance: { load: api.performanceSettings, rendering: api.setRenderingMode, save: savePreviewSettings, folder: api.chooseProxyFolder, clear: api.clearProxyCache },
     verify: api.verifyBreezeAccess,
     openKeys: api.openBreezeKeys,
+    openExportSettings: () => exportSettings.open(),
     onSaved: () => cloudTtsDialog?.refreshVoices(),
   });
   cloudTtsSettingsDialog.open({ showAppearance });
@@ -3925,7 +3928,9 @@ function importSubtitleBatch() {
   });
 }
 
-function renderResults({ results, failures }, complete) {
+const {encoders:encoderLabels, fallback:fallbackLabels} = window.editorMessages.exportUi;
+
+function renderResults({ results, failures }, complete, target = $('#results')) {
   const items = results.map((item) => {
     const row = document.createElement('li');
     const button = document.createElement('button');
@@ -3936,6 +3941,8 @@ function renderResults({ results, failures }, complete) {
     row.dataset.file=item.path;
     button.addEventListener('click', () => api.reveal(row.dataset.file).catch((error) => say(error.message)));
     row.append(item.name, button);
+    if (encoderLabels[item.actualEncoder]) row.append(' · ' + encoderLabels[item.actualEncoder]);
+    if (fallbackLabels[item.fallbackReason]) row.append(' · ' + fallbackLabels[item.fallbackReason]);
     if (item.normalizationNotice==='peak-only') row.append(' · '+mixLabels.peakOnly);
     return row;
   });
@@ -3944,7 +3951,7 @@ function renderResults({ results, failures }, complete) {
     row.textContent = `第 ${failure.index + 1} 条失败：${failure.message}`;
     items.push(row);
   }
-  $('#results').replaceChildren(...items);
+  target.replaceChildren(...items);
 }
 
 function serializeClip({ asset, batchPreference, sourceEdit, start, end, volume, sourceMuted, speed, speedMode, speedOverflow, autoFitSpeed, matchedDuration, enabled, ranges, layers, transform, videoSubtitles, look, videoLane, videoStart, videoDuration, videoFit, videoGaps, videoGroup, videoWindow, videoFollowsShot }) {
@@ -4435,7 +4442,7 @@ async function playComposition(index) {
   $('#cancel-preview').disabled = false;
   updateControls();
   try {
-    const asset = await api.renderPreview({ id: batch.id, index, config:planningConfig(montageConfig(),batch.autoSpeedRange) });
+    const asset = await api.renderPreview({ id: batch.id, index, config:planningConfig(montageConfig(),batch.autoSpeedRange), exportOptions:exportSettings.options });
     if (!asset) {
       say('预览已取消。');
       return;
@@ -4734,6 +4741,47 @@ async function openDraft(id) {
 }
 
 let exportProgressStart;
+function exportResultStatus(result) {
+  const status = result.cancelled ? '已取消' : result.failures.length ? '导出结束' : '导出完成';
+  return status + ' · 已保存 ' + result.results.length + ' 条' + (result.failures.length ? ' · 失败 ' + result.failures.length + ' 条' : '');
+}
+
+const exportSettings = window.mountExportSettings({
+  api,
+  projectFormat() {
+    if (mode !== 'montage') return;
+    const short = Number($('#resolution').value), long = short === 720 ? 1280 : 1920;
+    const size = {'16:9':[long,short], '9:16':[short,long], '1:1':[short,short]}[$('#ratio').value];
+    return {size, fps:Number($('#fps').value), loudness:musicMixSettings.normalizeLufs};
+  },
+  previewAvailable: () => previewBatch ? selectedMixIndex() !== undefined : !$('#prepare-preview').disabled,
+  async preview() {
+    if (!previewBatch) await preparePreview();
+    const index = selectedMixIndex();
+    if (index !== undefined) await playComposition(index);
+  },
+  formatChanged() {
+    if (!previewBatch) return;
+    if (previewBatch.current?.clip === selected && selected) clearPreview();
+    previewBatch.current = undefined;
+  },
+  async resume(id) {
+    if (operation) throw Error('请先完成当前操作。');
+    operation = 'resume-export';
+    exportProgressStart = undefined;
+    updateControls();
+    try {
+      const result = await api.resumeExportQueue({id});
+      exportSettings.message([exportResultStatus(result), result.historyWarning].filter(Boolean).join(' · '));
+      if (!result.cancelled && !result.failures.length) exportSettings.progress.value = 1;
+      renderResults(result, true, $('#export-resume-results'));
+    } finally {
+      operation = '';
+      updateControls();
+      void refreshHistory();
+    }
+  },
+});
 $('#copy-export-diagnostics').addEventListener('click', async () => {
   try {
     await api.copyExportDiagnostics();
@@ -4760,8 +4808,8 @@ async function startExport() {
   updateControls();
   try {
     const result=mode==='audio' ? await api.export(mode,config,selection)
-      : selection ? await api.export(mode,planningConfig(config,previewBatch.autoSpeedRange),selection)
-      : await withSpeedChoices(planningConfig(config),next=>api.export(mode,next,selection));
+      : selection ? await api.export(mode,planningConfig(config,previewBatch.autoSpeedRange),selection,exportSettings.options)
+      : await withSpeedChoices(planningConfig(config),next=>api.export(mode,next,selection,exportSettings.options));
     if (!result) {
       $('#output').hidden = true;
       return;
@@ -4772,9 +4820,9 @@ async function startExport() {
       return;
     }
     if (!selection && result.batchSummary && result.results?.length && !result.cancelled) batchSubprojectScope = false;
-    const status = result.cancelled ? '已取消' : result.failures.length ? '导出结束' : '导出完成';
     $('#copy-export-diagnostics').hidden = !result.failures.length;
-    $('#output-status').textContent = `${status} · 已保存 ${result.results.length} 条${result.failures.length ? ` · 失败 ${result.failures.length} 条` : ''}`;
+    $('#output-status').textContent = exportResultStatus(result);
+    if (result.cancelled && mode === 'montage') $('#output-status').textContent += ' · ' + window.editorMessages.exportUi.cancelledHint;
     if (!result.cancelled) $('#progress').value = 1;
     if (result.batchSummary && !selection) $('#output-status').textContent += ' · '+batchReport(result.batchSummary);
     renderResults(result, true);
@@ -4786,6 +4834,7 @@ async function startExport() {
   } finally {
     operation = '';
     updateControls();
+    void exportSettings.refreshQueue();
   }
 }
 
@@ -4815,14 +4864,20 @@ api.onProgress((data) => {
     }
     return;
   }
-  if (operation !== 'export') return;
+  if (operation !== 'export' && operation !== 'resume-export') return;
   exportProgressStart ??= performance.now();
-  const fraction = Math.max(0, Math.min(1, (data.index + data.fraction) / data.count));
+  const fraction = Math.max(0, Math.min(1, data.overallFraction ?? (data.index + data.fraction) / data.count));
   const elapsed = (performance.now() - exportProgressStart) / 1000;
   const remaining = fraction > 0 && elapsed >= 1 ? Math.ceil(elapsed * (1 - fraction) / fraction) : null;
   const eta = remaining === null ? '正在估算剩余时间' : `约剩 ${Math.floor(remaining/60)} 分 ${remaining%60} 秒`;
+  const message = `总进度 ${Math.round(fraction*100)}% · 处理第 ${data.index + 1} / ${data.count} 条 · 已保存 ${data.results.length} 条 · ${eta}`;
+  if (operation === 'resume-export') {
+    exportSettings.progress.value = fraction;
+    exportSettings.message(message);
+    return;
+  }
   $('#progress').value = fraction;
-  $('#output-status').textContent = `总进度 ${Math.round(fraction*100)}% · 处理第 ${data.index + 1} / ${data.count} 条 · 已保存 ${data.results.length} 条 · ${eta}`;
+  $('#output-status').textContent = message;
   renderResults(data, false);
 });
 
@@ -6434,6 +6489,7 @@ function mountEditorCommands() {
   });
   commandRegistry.bind('palette', {palette:false, when:() => !document.querySelector('dialog:modal'), run:() => palette.open()});
   commandRegistry.bind('settings.appearance', {when:available, run:() => openCloudTtsSettings({showAppearance:true})});
+  commandRegistry.bind('settings.export', {when:available, run:() => exportSettings.open({editor:mode==='montage'})});
   commandRegistry.bind('settings.shortcuts', {run:context => window.cutShortcuts.openSettings(context?.target ?? $('#cut-shortcuts-entry'))});
   commandRegistry.bind('open-project', {when:available, run:() => openProject()});
   commandRegistry.bind('save-project-as', {when:() => montage() && !$('#save-project').disabled, run:saveProject});
@@ -6580,4 +6636,5 @@ bindTrackDisclosure($('.script-brief-toggle'), $('#script-brief-rows'), $('#scri
 api.proxyDefault().then(enabled=>{if (!projectName && !shots.length && mode !== 'montage') projectProxyEnabled=enabled;}).catch(()=>{});
 renderLists();
 refreshHistory();
+void exportSettings.refreshQueue();
 draftLibrary.refresh();

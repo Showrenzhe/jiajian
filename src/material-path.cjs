@@ -27,6 +27,28 @@ function materialPathKey(file) {
   return process.platform === 'win32' ? normalized.toLowerCase() : normalized;
 }
 
+// realpath expands NTFS 8.3 names. Prove each changed spelling names the
+// same entry in its parent, without following a junction or a symlink.
+async function sameWindowsShortPath(requested, canonical, io = fs) {
+  if (process.platform !== 'win32') return false;
+  const first = path.parse(requested).root, second = path.parse(canonical).root;
+  if (materialPathKey(first) !== materialPathKey(second)) return false;
+  const original = path.relative(first, requested).split(path.sep);
+  const expanded = path.relative(second, canonical).split(path.sep);
+  if (original.length !== expanded.length) return false;
+  let left = first, right = second;
+  for (let index = 0; index < original.length; index++) {
+    left = path.join(left, original[index]);
+    right = path.join(right, expanded[index]);
+    if (original[index].toLowerCase() === expanded[index].toLowerCase()) continue;
+    if (!/^[^ .]{1,8}(?:\.[^ .]{1,3})?$/u.test(original[index])) return false;
+    const [alias, entry] = await Promise.all([io.lstat(left, {bigint:true}), io.lstat(right, {bigint:true})]);
+    if (alias.isSymbolicLink() || entry.isSymbolicLink() || !alias.ino ||
+        alias.dev !== entry.dev || alias.ino !== entry.ino || alias.birthtimeNs !== entry.birthtimeNs) return false;
+  }
+  return true;
+}
+
 async function checkedMaterialPath(record) {
   try {
     if (!record || !isMaterialPath(record.path)) throw new Error();
@@ -35,11 +57,11 @@ async function checkedMaterialPath(record) {
     const info = await fs.lstat(record.path);
     if (info.isSymbolicLink() || !(record.kind === 'folder' ? info.isDirectory() : info.isFile())) throw new Error();
     const resolved = await fs.realpath(record.path);
-    if (materialPathKey(resolved) !== materialPathKey(record.path)) throw new Error();
+    if (materialPathKey(resolved) !== materialPathKey(record.path) && !await sameWindowsShortPath(record.path, resolved)) throw new Error();
     return record.path;
   } catch {
     throw new Error(isSharedMaterialPath(record?.path) ? '共享素材不可用，请检查文件位置、网络连接和读取权限后重试。' : '素材文件夹或文件已不可用，请重新选择。');
   }
 }
 
-module.exports = { isLocalPath, isSharedMaterialPath, isMaterialPath, materialPathKey, checkedMaterialPath };
+module.exports = { isLocalPath, isSharedMaterialPath, isMaterialPath, materialPathKey, sameWindowsShortPath, checkedMaterialPath };

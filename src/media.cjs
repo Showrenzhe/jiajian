@@ -21,6 +21,8 @@ const { normalizeFinalMix } = require('./music-loudness.cjs');
 const {narrationTrim:trimMessages} = require('./ui/messages-zh-cn.js');
 const { preferSolo } = trackControls;
 const { normalizeCover, selectCover, publishCover } = require('./cover.cjs');
+const { videoEncoderArgs, encodeWithFallback, verifyFastStart } = require('./export-encoding.cjs');
+const { applyExportPreset } = require('./export-presets.cjs');
 const { audioSpeed, normalizeMusicSpeeds, normalizeVolumeOverrides } = require('./shot-timing.cjs');
 const { normalizeLook, chooseLooks, prepareLooks, lookGraph } = require('./visual-style.cjs');
 const { normalizeLayers, normalizeTransform, normalizePackaging, packagingChoices, scheduleLayers } = require('./packaging.cjs');
@@ -543,12 +545,14 @@ function segmentSpeechDuration(clip) {
   return Math.max(0, Math.min(clip.narrationDuration ?? voiceLength(clip), available));
 }
 
-function generatedSubtitleTrack({ segmented, clips, narration, caption, duration, narrationSpeed, voiceStart = 0, narrationMap, display, measuredPauses }) {
+function generatedSubtitleTrack({ segmented, clips, narration, caption, duration, narrationSpeed, voiceStart = 0, narrationMap, display, measuredPauses, collect }) {
   const cues = [];
+  let pictureOwner = voiceStart ? {kind:'whole'} : undefined;
   let group = 0;
   function add(rows,parts,offset,asset) {
     const projected = display && narrationTrim.projectedPauses(measuredPauses?.get(asset) ?? asset?.narrationPauses,parts,offset);
     for (const cue of rows) {
+      if (pictureOwner) cue.exportClock = pictureOwner;
       if (display) {
         cue.group = group;
         if (projected?.length) cue.pauses = projected.filter(ms=>ms>cue.start && ms<cue.end);
@@ -568,7 +572,11 @@ function generatedSubtitleTrack({ segmented, clips, narration, caption, duration
       if (cue && display) {
         cue.pauses = narrationTrim.projectedPauses(measuredPauses?.get(asset) ?? asset?.narrationPauses,map.parts,offset);
       }
-      if (cue) { if (display) cue.group = group++; cues.push(cue); }
+      if (cue) {
+        if (display) cue.group = group++;
+        if (pictureOwner) cue.exportClock = pictureOwner;
+        cues.push(cue);
+      }
       return;
     }
     for (const part of map.parts) {
@@ -579,7 +587,8 @@ function generatedSubtitleTrack({ segmented, clips, narration, caption, duration
   }
   if (segmented) {
     let position = 0;
-    for (const clip of clips) {
+    for (const [index,clip] of clips.entries()) {
+      pictureOwner = {index,kind:'speech'};
       const speed = clip.narrationSpeed ?? 1;
       const speechAt = position + (clip.voiceOffset ?? 0);
       const length = clip.caption ? Math.max(0, Math.min(segmentSpeechDuration(clip), duration - speechAt)) : 0;
@@ -605,6 +614,7 @@ function generatedSubtitleTrack({ segmented, clips, narration, caption, duration
   }
   if (!cues.length) return null;
   const track = normalizeSubtitles({name:caption?.name ?? '口播字幕',cues});
+  if (!display) collect(cues);
   return display ? {...track,cues:display(cues)} : track;
 }
 
@@ -727,6 +737,7 @@ function completeDisplacedShots(clips, sourceShots, indices, placementClocks, fp
 
 function planMontage(config, catalog, random = undefined, batchLimit = maxMontageBatch, measuredPauses = undefined) {
   const batchSettings = batchVariations.normalizeSettings(config?.batchRandom);
+  const recordedSeed = config?.batchRandom || !random ? batchSettings : null;
   random ??= batchVariations.planningRandom(batchSettings, config?.subprojects?.active);
   const checkLayerAsset = (id, kind) => {
     const expected = kind === 'sound' ? ['audio'] : kind === 'lut' ? ['lut'] : kind === 'sticker' ? ['image'] : ['image', 'video'];
@@ -1067,18 +1078,25 @@ function planMontage(config, catalog, random = undefined, batchLimit = maxMontag
     const captionWarnings = new Set();
     let elapsed = 0;
     const shotEnds = clips.map(clip=>Math.round((elapsed+=clip.timelineDuration ?? clip.outputDuration)*1000));
+    const rawCaptionGroups = {subtitles:[],videoSubtitles:[]};
+    let rawGroups = rawCaptionGroups.subtitles;
+    const collect = cues => { if (cues.length) rawGroups.push(cues); };
     const display = subtitleStyle?.layout?.mode === 'auto' ? cues=>{
+      collect(cues);
       const grouped = groupByShot(cues,shotEnds);
       return layoutCues(grouped,{ratio:config.ratio,layout:subtitleStyle.layout,style:subtitleStyle,onWarning:code=>captionWarnings.add(code)})
         .map(({start,end,text,manual,highlights})=>({start,end,text,...(manual && {manual}),...(highlights?.length && {highlights})}));
     } : undefined;
     let voiceSubtitles=subtitleStyle?.enabled === false || (!segmented && !visible('caption'+wholeTrackIndex)) ? null :
-      generatedSubtitleTrack({segmented,clips,narration,caption:subtitles ?? caption,duration:audioDuration,narrationSpeed,voiceStart,narrationMap,display,measuredPauses});
+      generatedSubtitleTrack({segmented,clips,narration,caption:subtitles ?? caption,duration:audioDuration,narrationSpeed,voiceStart,narrationMap,display,measuredPauses,collect});
+    const subtitleTracks = voiceSubtitles ? [1] : [];
     if (timelineCaptions && subtitleStyle?.enabled !== false && visible('pasted-captions')) {
       const end=Math.round(duration*1000);
       const clipped=timelineCaptions.cues.filter(cue=>cue.start<end).map(cue=>({...cue,end:Math.min(cue.end,end),
         ...(cue.words && {words:narrationTrim.mapCaptionWords(cue.words,ms=>ms,cue.start,end)})}));
       const pasted=display ? display(clipped) : clipped;
+      if (!display) collect(pasted);
+      if (pasted.length) subtitleTracks.push(3);
       if(pasted.length) voiceSubtitles={name:voiceSubtitles?.name ?? timelineCaptions.name,
         cues:[...(voiceSubtitles?.cues ?? []),...pasted].sort((a,b)=>a.start-b.start)};
     }
@@ -1094,16 +1112,26 @@ function planMontage(config, catalog, random = undefined, batchLimit = maxMontag
     const mappedVideo=scheduled.filter(layer=>layer.sourceCaption).map(layer=>{
       const start=Math.round(layer.start*1000),end=Math.round(layer.end*1000);
       const project=ms=>start+(ms-layer.sourceCueStart-layer.mediaStart*1000)/layer.tempo;
-      return {start,end,text:layer.text,...(display && {group:layer.captionGroup}),...(layer.manual && {manual:true}),
+      return {start,end,text:layer.text,exportClock:layer.exportClock,...(display && {group:layer.captionGroup}),...(layer.manual && {manual:true}),
         ...(layer.sourceWords && {words:narrationTrim.mapCaptionWords(layer.sourceWords,project,start,end)}),
         ...(layer.highlights && {highlights:layer.highlights})};
     }).filter(cue=>cue.end>cue.start);
-    const videoCues=display ? display(mappedVideo) : mappedVideo;
+    rawGroups = rawCaptionGroups.videoSubtitles;
+    if (!display) collect(mappedVideo);
+    const videoCues=display ? display(mappedVideo) : mappedVideo.map(({exportClock,...cue})=>cue);
+    if (videoCues.length) subtitleTracks.push(2);
     const cover = selectCover(coverSettings,catalog,duration,config.fps,random);
     const musicIndex=musicRows[indices.at(-1)];
     const voiceId=wholeTrackIndex?config.extraWholeTracks?.[wholeTrackIndex-1]?.narrationId:config.narrationId;
     return {
       kind: 'montage', clips, size, fps: config.fps, fit: config.fit, backgroundColor,
+      manifestChoice:{seed:recordedSeed?.seed ?? null,algorithm:recordedSeed?.algorithm ?? null,
+        shots:scenes.map(({clip,index})=>({shot:index+1,candidate:clip.batchSlot+1,mirror:Boolean(clip.mirror),
+          narration:clip.narration ? clip.narrationRow+1 : null})),
+        music:musicIndex===undefined ? null : musicIndex+1,wholeNarration:narration ? wholeTrackIndex+1 : null,
+        subtitleTracks,subtitleStyle:subtitleTracks.length ? 1 : null},
+      ...((voiceSubtitles || videoCues.length) && {rawCaptionGroups}),
+      ...(anchorIndex && {voiceAnchorIndex:anchorIndex}), ...(musicStartIndex>0 && {musicAnchorIndex:musicStartIndex}),
       ...(config.hdrMode === 'preserve' && {hdrMode: 'preserve'}),
       ...(layers.length && { layers }), ...(selection.composite !== undefined && { composite: selection.composite }),
       keepAudio: config.keepAudio, music: musicPool[musicIndex] ?? null, musicVolume:audible('music'+musicIndex) ? gain('music',config.musicIds[musicIndex])??musicVolume : 0, musicStart,
@@ -1534,8 +1562,7 @@ function montageArgs(plan, { intermediate = false } = {}) {
   }
   return args.concat([
     '-filter_complex', filters.join(';'), '-map', videoOutput, '-map', audioOutput,
-    '-c:v', 'libx264', '-preset', 'veryfast', '-crf', intermediate ? '16' : '20', '-threads', '4',
-    '-pix_fmt', color?.format ?? 'yuv420p', ...encoderColor(color), '-ar', '48000', '-ac', '2',
+    ...videoEncoderArgs(plan,{intermediate}), ...encoderColor(color), '-ar', '48000', '-ac', '2',
     '-movie_timescale', String(audioRate),
     ...(intermediate ? ['-c:a', 'pcm_s16le'] : plan.musicMix?.normalizeLufs ? ['-c:a','alac'] : ['-c:a', 'aac', '-b:a', '160k', '-movflags', '+faststart']),
   ]);
@@ -1627,17 +1654,21 @@ async function prepareVisualTracks(plan, temporaryDirectory, temporaryFiles, { s
   };
 }
 
+async function publishAtPath(temp, target) {
+  try {
+    await fs.link(temp, target);
+  } catch (error) {
+    if (!['ENOTSUP', 'EPERM', 'EACCES', 'ENOSYS', 'EXDEV', 'EINVAL'].includes(error.code)) throw error;
+    await fs.copyFile(temp, target, constants.COPYFILE_EXCL);
+  }
+  return target;
+}
+
 async function publish(temp, directory, stem, extension) {
   for (let attempt = 1; attempt <= 1000; attempt += 1) {
     const target = path.join(directory, `${stem}${attempt === 1 ? '' : `-${attempt}`}.${extension}`);
     try {
-      try {
-        await fs.link(temp, target);
-      } catch (error) {
-        if (!['ENOTSUP', 'EPERM', 'EACCES', 'ENOSYS', 'EXDEV', 'EINVAL'].includes(error.code)) throw error;
-        await fs.copyFile(temp, target, constants.COPYFILE_EXCL);
-      }
-      return target;
+      return await publishAtPath(temp,target);
     } catch (error) {
       if (error.code !== 'EEXIST') throw error;
     }
@@ -1645,14 +1676,13 @@ async function publish(temp, directory, stem, extension) {
   throw new Error('输出目录有过多重名文件。');
 }
 
-async function exportOne(plan, directory, stem, { signal, onProgress }) {
+async function renderAttempt(plan, directory, { signal, onProgress }, commit) {
   signal?.throwIfAborted();
   const extension = plan.kind === 'montage' ? 'mp4' : 'mp3';
   const temporaryDirectory = await fs.mkdtemp(path.join(directory, '.sd-export-'));
   const temp = path.join(temporaryDirectory, `render.${extension}`);
   const temporaryFiles = [temp];
   try {
-    if (plan.kind === 'montage') plan = {...plan, colorOutput: await colorOutput(planAssets(plan), plan.hdrMode)};
     for (const [stem,track] of [['subtitles',plan.subtitles],['video-captions',plan.videoSubtitles]]) {
       if (!track) continue;
       temporaryFiles.push(path.join(temporaryDirectory,captionFilename(stem,plan.subtitleStyle)));
@@ -1673,7 +1703,9 @@ async function exportOne(plan, directory, stem, { signal, onProgress }) {
     const complete = await publishCover(plan,temp,temporaryDirectory,temporaryFiles,run,signal);
     const final = normalizing
       ? await normalizeFinalMix(complete,plan,temporaryDirectory,temporaryFiles,signal,onProgress) : {file:complete};
-    return {path:await publish(final.file,directory,stem,extension),
+    if (plan.kind === 'montage') await verifyFastStart(final.file);
+    signal?.throwIfAborted();
+    return {path:await commit(final.file),
       ...('normalizationNotice' in final && {normalizationNotice:final.normalizationNotice})};
   } catch (error) {
     if ((plan.subtitles || plan.videoSubtitles) && error?.message?.includes("No such filter: 'subtitles'")) {
@@ -1686,13 +1718,46 @@ async function exportOne(plan, directory, stem, { signal, onProgress }) {
   }
 }
 
+async function probeHardware(plan, directory, signal) {
+  const probe = await fs.mkdtemp(path.join(directory,'.sd-probe-'));
+  const sample = path.join(probe,'probe.mp4');
+  try {
+    const [width,height] = plan.size;
+    const format = plan.colorOutput?.format ?? 'yuv420p';
+    await runTool(ffmpeg,['-hide_banner','-loglevel','error','-nostdin','-n','-f','lavfi','-i',
+      `color=size=${width}x${height}:rate=${plan.fps},format=${format}`, '-frames:v','3',
+      ...videoEncoderArgs(plan),...encoderColor(plan.colorOutput),'-an',sample],{signal,timeout:15000});
+    const output = await runTool(ffprobe,['-v','error','-select_streams','v:0','-show_entries',
+      'stream=codec_name,width,height,pix_fmt','-of','json',sample],{signal,timeout:10000});
+    const stream = JSON.parse(output).streams?.[0];
+    if (stream?.codec_name!=='h264' || stream.width!==width || stream.height!==height || stream.pix_fmt!==format)
+      throw Error('硬件试编码输出与请求的尺寸或位深不匹配。');
+  } finally {
+    await fs.rm(sample,{force:true});
+    await fs.rmdir(probe);
+  }
+}
+
+async function renderTo(plan, directory, {encoder='libx264', signal, onProgress}, commit) {
+  signal?.throwIfAborted();
+  if (plan.kind === 'montage') plan = {...plan,colorOutput:await colorOutput(planAssets(plan),plan.hdrMode)};
+  return encodeWithFallback(plan,encoder,signal,
+    candidate=>probeHardware(candidate,directory,signal),
+    candidate=>renderAttempt(candidate,directory,{signal,onProgress},commit));
+}
+
+/** Encode one resolved plan into a private, exclusively created staging file. */
+async function renderExportFile(plan, outputFile, {encoder='libx264',signal=undefined,onProgress=undefined}={}) {
+  return renderTo(plan,path.dirname(outputFile),{encoder,signal,onProgress},file=>publishAtPath(file,outputFile));
+}
+
 /**
  * @typedef {{index: number, count: number, fraction: number, results: {index: number, name: string, path: string}[], failures: {index: number, message: string}[]}} ExportProgress
  * @param {Array<(ReturnType<typeof planMontage>[number] | ReturnType<typeof planExtraction>[number]) & {subproject?: {id: string, name: string}}>} plans
  * @param {string} directory
- * @param {{signal?: AbortSignal, onUpdate?: (item: ExportProgress) => void}} [options]
+ * @param {{signal?: AbortSignal, onUpdate?: (item: ExportProgress) => void, exportOptions?: {preset?:string,encoder?:string}}} [options]
  */
-async function exportBatch(plans, directory, { signal, onUpdate = () => {} } = {}) {
+async function exportBatch(plans, directory, { signal, onUpdate = () => {}, exportOptions = {} } = {}) {
   if (!path.isAbsolute(directory) || !(await fs.stat(directory)).isDirectory()) {
     throw new Error('请选择有效的输出目录。');
   }
@@ -1706,10 +1771,11 @@ async function exportBatch(plans, directory, { signal, onUpdate = () => {} } = {
     try {
       const label = plan.subproject?.name?.replace(/[<>:"/\\|?*\x00-\x1f]/g, '_').replace(/[. ]+$/g, '').slice(0, 60);
       const type = plan.kind === 'montage' ? (label ? `混剪-${label}` : '混剪') : '提取音频';
-      const output = await exportOne(plan, directory, `${type}-${timestamp}-${String(index + 1).padStart(2, '0')}`, {
-        signal,
-        onProgress: (seconds) => progress(Math.min(seconds / plan.duration, 0.99)),
-      });
+      const stem = `${type}-${timestamp}-${String(index + 1).padStart(2, '0')}`;
+      const actualPlan = applyExportPreset(plan,exportOptions);
+      const output = await renderTo(actualPlan,directory,{signal,encoder:exportOptions.encoder,
+        onProgress: (seconds) => progress(Math.min(seconds / actualPlan.duration, 0.99))},
+      file=>publish(file,directory,stem,plan.kind==='montage' ? 'mp4' : 'mp3'));
       results.push({ index, name: path.basename(output.path), ...output });
     } catch (error) {
       if (signal?.aborted) break;
@@ -1747,6 +1813,7 @@ async function recognizeLocalSpeech(asset, {signal} = {}) {
 }
 
 module.exports = {
+  renderExportFile,
   runTool,
   tempoFilter,
   supportsHdrToneMap,

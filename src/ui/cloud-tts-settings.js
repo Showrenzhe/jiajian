@@ -133,6 +133,7 @@ window.videoSpeedControls = (() => {
             <small role="status" aria-live="polite"></small>
           </fieldset>
           <button type="button" id="update-settings-entry">软件更新与通道</button>
+          <button type="button" id="app-export-settings" aria-haspopup="dialog">导出设置与队列</button>
           <details id="performance-settings" hidden>
             <summary>性能与代理</summary>
             <fieldset id="performance-options" aria-label="性能与代理设置" disabled>
@@ -213,13 +214,14 @@ window.videoSpeedControls = (() => {
     return !message || (key && message.includes(key)) ? fallback : message.slice(0, 500);
   }
 
-  window.mountCloudTtsSettings = (container, { load, save, verify, openKeys, onSaved, performance } = {}) => {
+  window.mountCloudTtsSettings = (container, { load, save, verify, openKeys, openExportSettings, onSaved, performance } = {}) => {
     const template = document.createElement('template');
     template.innerHTML = markup;
     container.replaceChildren(template.content);
     const $ = (id) => container.querySelector(`#cloud-settings-${id}`);
     const dialog = $('dialog');
     const appearance = container.querySelector('#appearance-settings');
+    container.querySelector('#app-export-settings').addEventListener('click', () => openExportSettings?.());
     window.bindAppearancePicker(appearance);
     window.bindGlassEffectPicker(appearance.querySelector('#glass-effect'), appearance.querySelector('#glass-effect-note'));
     const speedSettings=container.querySelector('#auto-speed-settings');
@@ -339,6 +341,7 @@ window.videoSpeedControls = (() => {
       const state = { showAppearance, loading: true, ready: false, provider: breeze, selection: breeze, gatewayAddress: '', baseUrl: breezeEndpoint, hasApiKey: false };
       session = state;
       appearance.hidden = !showAppearance;
+      container.querySelector('#app-export-settings').hidden = !showAppearance;
       speedSettings.hidden = !showAppearance;
       resetSpeedSettings();
       perf('settings').open = false;

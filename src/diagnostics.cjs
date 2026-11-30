@@ -65,6 +65,17 @@ function logToolFailure(executable, args, stderr, code) {
   target?.record(summarizeTool(executable, args, stderr, code));
 }
 
+function encoderFallback(requestedEncoder, actualEncoder, fallbackReason) {
+  if (!['h264_nvenc','h264_amf','h264_qsv'].includes(requestedEncoder) || actualEncoder!=='libx264'
+    || !['hardware-device-error','hardware-unavailable'].includes(fallbackReason)) return null;
+  return {event:'encoder-fallback',requestedEncoder,actualEncoder,fallbackReason};
+}
+
+function logEncoderFallback(requestedEncoder, actualEncoder, fallbackReason) {
+  const event=encoderFallback(requestedEncoder,actualEncoder,fallbackReason);
+  if (event) target?.record(event);
+}
+
 function createDiagnostics(directory) {
   const file = path.join(directory, 'diagnostics.jsonl');
   let writes = Promise.resolve();
@@ -97,7 +108,10 @@ function createDiagnostics(directory) {
                 e.exitCode,
               ),
             });
-          else if (['GPU', 'Renderer'].includes(e.event))
+          else if (e.event === 'encoder-fallback') {
+            const event=encoderFallback(e.requestedEncoder,e.actualEncoder,e.fallbackReason);
+            if (event) events.push({time:e.time,...event});
+          } else if (['GPU', 'Renderer'].includes(e.event))
             events.push({
               time: e.time,
               event: e.event,
@@ -137,4 +151,4 @@ function createDiagnostics(directory) {
   target = result;
   return result;
 }
-module.exports = { createDiagnostics, logToolFailure, summarizeTool };
+module.exports = { createDiagnostics, logToolFailure, logEncoderFallback, summarizeTool };

@@ -32,17 +32,24 @@ async function dragLibraryItem(contents, source, target, mimeType, hover, cancel
 }
 
 // Use Chromium's input pipeline so a hidden, disabled or covered control cannot pass a navigation test.
-async function clickVisible(contents, selector, button = 'left') {
+async function clickVisible(contents, selector, button = 'left', { stableFrames = 1 } = {}) {
   const point = await contents.executeJavaScript(`(async () => {
     const selector = ${JSON.stringify(selector)};
     document.querySelector(selector)?.scrollIntoView({ block: 'nearest', inline: 'nearest', behavior: 'instant' });
-    await new Promise(requestAnimationFrame);
-    // Scrolling can rebuild the timeline, so hit-test the control on the painted frame.
-    const button = document.querySelector(selector);
-    if (!button?.checkVisibility() || button.matches(':disabled') || button.closest('[inert]')) return null;
-    const { x, y, width, height } = button.getBoundingClientRect();
-    const point = { x: x + width / 2, y: y + height / 2 };
-    return button.contains(document.elementFromPoint(point.x, point.y)) ? point : null;
+    let previous, point;
+    // Scrolling can rebuild a row, and a sheet can move even after it is visible.
+    for (let frame = 0; frame < ${stableFrames}; frame++) {
+      await new Promise(requestAnimationFrame);
+      const target = document.querySelector(selector);
+      if (!target?.checkVisibility() || target.matches(':disabled') || target.closest('[inert]')) return null;
+      const { x, y, width, height } = target.getBoundingClientRect();
+      const next = { x: x + width / 2, y: y + height / 2 };
+      if (!target.contains(document.elementFromPoint(next.x, next.y))) return null;
+      if (previous && (previous !== target || Math.abs(point.x - next.x) > .25 || Math.abs(point.y - next.y) > .25)) return null;
+      previous = target;
+      point = next;
+    }
+    return point;
   })()`);
   if (!point) throw new Error('无法点击可见的控件 ' + selector);
   const client = contents.debugger;
