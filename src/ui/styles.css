@@ -21,14 +21,18 @@
   --action-fill: --appearance-color(#0066cc, #1468c0);
   --blue-hover: --appearance-color(#0059b7, #1872cb);
   --focus-ring: --appearance-color(#0673dc, #92c6ff);
-  --glass-surface: --appearance-color(rgb(251 252 254 / 61%), rgb(52 55 61 / 79%));
-  --glass-edge: --appearance-color(rgb(255 255 255 / 54%), rgb(255 255 255 / 15%));
-  --glass-shadow: 0 4px 18px --appearance-color(rgb(23 29 42 / 10%), rgb(0 0 0 / 30%));
-  --glass-filter: blur(20px) saturate(125%);
-  --sheet-surface: --appearance-color(rgb(250 251 253 / 87%), rgb(45 47 52 / 94%));
-  --sheet-ink-surface: --over(var(--sheet-surface), var(--canvas), calc(87% + .07 * var(--appearance-mix)));
-  --titlebar-fill: --appearance-color(rgb(249 250 253 / 67%), rgb(34 36 41 / 82%));
-  --sheet-shadow: 0 18px 62px --appearance-color(#18213134, #0008);
+  --glass-base: --appearance-color(#fafcfe, #202832);
+  --glass-surface: color-mix(in srgb, var(--glass-base) 70%, transparent);
+  --glass-edge: --appearance-color(rgb(88 108 128 / 15%), rgb(196 216 238 / 14%));
+  --glass-shadow: 0 2px 6px --appearance-color(rgb(23 29 42 / 7%), rgb(0 0 0 / 16%));
+  --lg-blur: 16px;
+  --lg-saturate: 118%;
+  --glass-filter: blur(var(--lg-blur)) saturate(var(--lg-saturate));
+  --sheet-opacity: 86%;
+  --sheet-surface: color-mix(in srgb, var(--glass-base) var(--sheet-opacity), transparent);
+  --sheet-ink-surface: --over(var(--sheet-surface), var(--canvas), var(--sheet-opacity));
+  --titlebar-fill: var(--glass-surface);
+  --sheet-shadow: 0 5px 18px --appearance-color(rgb(23 29 42 / 13%), rgb(0 0 0 / 23%));
   --sheet-scrim: --appearance-color(#19212e29, #07090c62);
   --field-fill: --appearance-color(rgb(255 255 255 / 72%), rgb(255 255 255 / 8%));
   --control-fill: --appearance-color(#f0f1f4, #34373d);
@@ -37,8 +41,8 @@
   --selected-fill: --appearance-color(rgb(40 50 66 / 10%), rgb(220 231 250 / 15%));
   --content-fill: var(--surface);
   --content-shadow: none;
-  --wallpaper-start: --appearance-color(#d9e3eb, #303640);
-  --wallpaper-end: --appearance-color(#f6f7f8, #1c1e22);
+  --wallpaper-start: --appearance-color(#d9e3eb, #36414c);
+  --wallpaper-end: --appearance-color(#f6f7f8, #1b2027);
   --wallpaper: linear-gradient(112deg, var(--wallpaper-start), var(--wallpaper-end));
   --ink-surface: var(--canvas);
   --ink-clarity: min(100%, calc(var(--appearance-mix) * 3), calc((100% - var(--appearance-mix)) * 8));
@@ -75,7 +79,7 @@
 }
 .home-content, .panel-layout-pane { --ink-surface: var(--surface); color: var(--ink); }
 .draft-status { --ink-surface: var(--well); }
-.titlebar { --titlebar-base: --over(var(--titlebar-fill), var(--canvas), calc(67% + .15 * var(--appearance-mix))); --ink-surface: var(--titlebar-base); }
+.titlebar { --titlebar-base: --over(var(--titlebar-fill), var(--canvas), 70%); --ink-surface: var(--titlebar-base); }
 dialog { --ink-surface: var(--sheet-ink-surface); }
 dialog :is(input, textarea, select) {
   --ink-surface: --over(var(--field-fill), var(--sheet-ink-surface), calc(72% - .64 * var(--appearance-mix)));
@@ -175,7 +179,7 @@ button:disabled { opacity: .46; cursor: default; }
   isolation: isolate; position: sticky; top: var(--bar-height); align-self: start;
   width: var(--sidebar-width); justify-self: end;
   height: calc(100dvh - var(--bar-height)); overflow: auto;
-  padding: 26px 13px 24px; background: --appearance-color(rgb(249 250 253 / 53%), rgb(36 38 43 / 63%));
+  padding: 26px 13px 24px; background: var(--glass-surface);
   backdrop-filter: var(--glass-filter); color: var(--ink);
 }
 .app-frame:is([data-mode="montage"], [data-mode="script"]) > .tabs {

@@ -6,7 +6,7 @@
   const musicMix = typeof module === 'object' && module.exports ? require('./music-mix.js') : window.musicMix;
   const captionLayout = typeof module === 'object' && module.exports ? require('./caption-layout.js') : window.captionLayout;
   const waveformSource = typeof module === 'object' && module.exports ? require('./waveform.js').waveformSource : window.waveformSource;
-  const { candidateVideoLanes, pictureSpan, soloLaneSequence, joinedVideoSequence, videoGroupLeaders, usesPlacedVideoSource, placedVideoSpeed, sampleVideoRate, shouldRetimeVideo } = typeof module === 'object' && module.exports ? require('./track-tools.js') : window;
+  const { candidateVideoLanes, pictureSpan, videoLaneCells, pictureCutWindows, soloLaneSequence, joinedVideoSequence, videoGroupLeaders, usesPlacedVideoSource, placedVideoSpeed, sampleVideoRate, shouldRetimeVideo } = typeof module === 'object' && module.exports ? require('./track-tools.js') : window;
   const controls = typeof module === 'object' && module.exports ? require('./track-controls.js') : window.trackControls;
 
   function eligiblePictures(shot,state,lanes=candidateVideoLanes(shot)) {
@@ -262,10 +262,11 @@
       voiceClock={windows,audioDuration};
       if (state.narrationTrim.mode==='smart') total=Math.max(frames/fps,Math.ceil(audioDuration*fps-1e-7)/fps);
     }
-    return {widths,starts,total,...(aligned && {aligned}),...(voiceClock && {voiceClock})};
+    const cutWindows=placedEnd>0 ? pictureCutWindows(videoLaneCells(shots,starts,widths),fps) : undefined;
+    return {widths,starts,total,...(cutWindows?.size && {cutWindows}),...(aligned && {aligned}),...(voiceClock && {voiceClock})};
   }
 
-  function makePlan(s,{starts,widths,total,aligned,voiceClock},assetFor,sourceRanges,focus) {
+  function makePlan(s,{starts,widths,total,aligned,voiceClock,cutWindows},assetFor,sourceRanges,focus) {
     const entries=[];
     const voiceRows=segmentVoiceRows(s);
     const pack=controls.enabledPackaging(s.pack,s.trackControls);
@@ -394,6 +395,7 @@
             duration:pool[0].sourceDuration/chosenPolicy.speed};
           pictureTiming=alignment.fixedSpeedVisuals(primary,pool,visibleSpan,Math.max(1,Math.round(visibleSpan*(s.fps || 30))),s.fps || 30);
         }
+        const firstEntry=entries.length;
         if(pictureTiming && clip && (!placedSource || fixedPicture)) {
           const parts=pictureTiming.visuals ?? [pictureTiming];
           let offset=pictureAt;
@@ -422,14 +424,28 @@
           const speed=placedSource ? placedVideoSpeed(clip) : source.duration/span;
           add(pictureLane,clip.asset,pictureAt,visibleSpan,{ranges,head:clip.look?.head,tail:clip.look?.tail,
             visual:true,volume,trackKey:'vis'+lanes[shot.indexOf(clip)],speed,hold});
-          if(fallback) continue;
-          let offset=pictureAt;
-          source.visit(0,Math.min(source.duration,visibleSpan*speed),false,(begin,end)=>{
-            const length=(end-begin)/speed;
-            layers(clip.layers,offset,length,begin-(clip.start ?? 0),speed);
-            pictureCaptions(clip,offset,length,begin,speed);
-            offset+=length;
-          });
+          if(!fallback) {
+            let offset=pictureAt;
+            source.visit(0,Math.min(source.duration,visibleSpan*speed),false,(begin,end)=>{
+              const length=(end-begin)/speed;
+              layers(clip.layers,offset,length,begin-(clip.start ?? 0),speed);
+              pictureCaptions(clip,offset,length,begin,speed);
+              offset+=length;
+            });
+          }
+        }
+        const cut=cutWindows?.get(clip);
+        if(cut) for(let j=firstEntry;j<entries.length;j++) {
+          const entry=entries[j];
+          if(entry.lane!==pictureLane || !entry.visual) continue;
+          if(cut.start!==undefined && Math.abs(entry.start-pictureAt)<1e-7) {
+            entry.mediaStart=entry.start;
+            entry.start=cut.start;
+          }
+          if(cut.end!==undefined && Math.abs(entry.end-(pictureAt+visibleSpan))<1e-7) {
+            entry.mediaEnd=entry.end;
+            entry.end=cut.end;
+          }
         }
       }
       if(s.segmented && voiceRows[i]>=0) appendVoice(i,voiceRows[i],s.segments[i][voiceRows[i]],pack.segmentNarration[i]?.[voiceRows[i]]);
@@ -729,7 +745,12 @@
           if (node.volume!==gain) node.volume=gain;
         }
         if(node.readyState<1) {ready=false;continue;}
-        let source=entry.source+(at-entry.start)*entry.rate;
+        const mediaStart=entry.mediaStart ?? entry.start, mediaEnd=entry.mediaEnd ?? entry.end;
+        item.edgeFrame=at<mediaStart || at>=mediaEnd;
+        // The sub-frame extension shows the nearest edited source frame; it
+        // must not play extra original audio or seek beyond the source trim.
+        const elapsed=at>=mediaEnd ? Math.max(0,mediaEnd-mediaStart-1e-7) : Math.max(0,at-mediaStart);
+        let source=entry.source+elapsed*entry.rate;
         if(entry.loop)source%=entry.asset.duration;
         if(entry.cycle) {
           let cycleIndex=Math.floor((source-entry.source)/entry.cycle);
@@ -755,7 +776,7 @@
           // shuttling backwards and seek each visible decoder independently.
           if(!entry.visual) continue;
           const halfFrame=.5/(item.mediaFps || entry.asset.fps || 30);
-          const sourceEnd=entry.loop || entry.cycleParts ? entry.asset.duration : entry.source+(entry.cycle || (entry.end-entry.start)*entry.rate);
+          const sourceEnd=entry.loop || entry.cycleParts ? entry.asset.duration : entry.source+(entry.cycle || (mediaEnd-mediaStart)*entry.rate);
           const first=entry.cycleParts || entry.loop ? 0 : entry.source/item.sourceScale;
           const last=Math.min(entry.asset.duration,sourceEnd)/item.sourceScale-halfFrame;
           const target=Math.min(source/item.sourceScale,Math.max(first,last));
@@ -814,7 +835,7 @@
       for(const item of media.values()) {
         const {node,asset}=item;
         if(node.tagName==='IMG')continue;
-        if(!playing || priming || item.entry?.rate===0 || item.sampled) {if(!node.paused)node.pause();continue;}
+        if(!playing || priming || item.edgeFrame || item.entry?.rate===0 || item.sampled) {if(!node.paused)node.pause();continue;}
         if(node.paused && !node.ended && !node.seeking && node.readyState>=2) {
           const src=node.src;
           node.play().catch(error=>{

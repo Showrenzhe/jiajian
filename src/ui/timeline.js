@@ -95,7 +95,7 @@ window.mountEditTimeline = function (host, ctx) {
   document.body.append(dropHint);
   const copySources=new WeakMap();
   let timeScale = 60, totalTime = 0, shotTimes = [], widths = [];
-  let scrubBounds=[], layoutFocus, scrubWithDraftPlan=false;
+  let scrubBounds=[], cutWindows, layoutFocus, scrubWithDraftPlan=false;
   let headWidth;
   const standardScales = [16, 32, 60, 100, 180];
   let zoomScales = standardScales, manualScale = 60, zoomAnchor, zoomFrame, relayoutZoom;
@@ -111,7 +111,7 @@ window.mountEditTimeline = function (host, ctx) {
     return scales.sort((a,b)=>a-b);
   }
   const draftTransport=window.draftTimeline.transport(document.querySelector('.preview-stage'),{
-    musicBus:ctx.musicBus, musicError:()=>ctx.narrationStatus(window.editorMessages.musicMix.playbackFailed),
+    musicBus:ctx.musicBus, musicError:()=>ctx.playbackStatus(window.editorMessages.musicMix.playbackFailed),
     previewSource:ctx.previewSource, handoff:ctx.previewHandoff, getRange:()=>editControls.range(),
     tick:(time)=>{playTime=time;syncCursor();ctx.draftTick?.();}, changed:(playing)=>ctx.draftPlaybackChanged?.(playing),
   });
@@ -127,12 +127,16 @@ window.mountEditTimeline = function (host, ctx) {
     const layout=window.draftTimeline.timing(state,clipSpan,ctx.asset,focus);
     return window.draftTimeline.makePlan(state,layout,ctx.asset,window.waveformSource,focus);
   }
-  let playbackRequest=0, waitingForNarration=false;
+  let playbackRequest=0, waitingForNarration=false, preparationTimer;
+  function clearPlaybackStatus() {
+    clearTimeout(preparationTimer);
+    ctx.playbackStatus('');
+  }
   function cancelNarrationPlayback() {
     ++playbackRequest;
+    clearPlaybackStatus();
     if (!waitingForNarration) return false;
     waitingForNarration=false;
-    ctx.narrationStatus('');
     return true;
   }
   async function toggleDraftPlayback(direction) {
@@ -156,13 +160,15 @@ window.mountEditTimeline = function (host, ctx) {
     if (jobs.size) {
       const key=lastKey, focus=focusClip;
       waitingForNarration=true;
-      ctx.narrationStatus(proposed.some(entry=>entry.smartMusic) ? window.editorMessages.musicMix.preparing : window.editorMessages.narrationTrim.measuring);
+      const message=proposed.some(entry=>entry.smartMusic) ? window.editorMessages.musicMix.preparing : window.editorMessages.narrationTrim.measuring;
+      // Cached measurements often finish before another frame needs painting.
+      preparationTimer=setTimeout(()=>ctx.playbackStatus(message),200);
       const ready=await Promise.all(jobs);
       if (request!==playbackRequest) return;
       waitingForNarration=false;
-      ctx.narrationStatus('');
+      clearPlaybackStatus();
       if (key!==lastKey || focus!==focusClip || ctx.busy()) return;
-      if (ready.includes(false)) {ctx.narrationStatus(window.editorMessages.narrationTrim.unavailable);return;}
+      if (ready.includes(false)) {ctx.playbackStatus(window.editorMessages.narrationTrim.unavailable);return;}
       issues.clear();
       proposed=draftPlan(report);
     }
@@ -1009,7 +1015,7 @@ window.mountEditTimeline = function (host, ctx) {
       || Object.entries(s.trackControls ?? {}).some(([id,flags])=>flags.disabled || /^vis\d+$/.test(id) && (flags.hidden || flags.solo))
       || layout.aligned?.some((part,i)=>part?.clip?.speed !== undefined && s.settings[i]?.duration
         && !window.usesPlacedVideoSource(part.clip,false) && Math.abs(candidateSourceSeconds(part.clip)-layout.widths[i])>1e-6);
-    ({widths,starts:shotTimes,total:totalTime}=layout);
+    ({widths,starts:shotTimes,total:totalTime,cutWindows}=layout);
     headWidth=parseFloat(getComputedStyle(host).getPropertyValue('--track-head-width'));
     const viewportWidth=host.clientWidth, currentScroll=host.scrollLeft;
     const contentWidth=viewportWidth-headWidth;
@@ -1166,8 +1172,9 @@ window.mountEditTimeline = function (host, ctx) {
     scrubBounds=s.shots.map(()=>({start:Infinity,end:-Infinity}));
     for(const lane of videoCells) for(const cell of lane ?? []) {
       const bounds=scrubBounds[cell.index];
-      bounds.start=Math.min(bounds.start,cell.start);
-      bounds.end=Math.max(bounds.end,cell.start+cell.span);
+      const cut=cutWindows?.get(cell.clip);
+      bounds.start=Math.min(bounds.start,cut?.start ?? cell.start);
+      bounds.end=Math.max(bounds.end,cut?.end ?? cell.start+cell.span);
     }
     const depth=Math.max(1,videoCells.length);
     for(let j=0;j<depth;j++) {
@@ -1802,7 +1809,8 @@ window.mountEditTimeline = function (host, ctx) {
       const sequence=solo.length ? solo : window.joinedVideoSequence(shot,first);
       const lanes=window.candidateVideoLanes(shot);
       for(const candidate of sequence.length ? sequence : [first]) {
-        const start=candidate.videoStart ?? shotTimes[i],end=start+window.pictureSpan(candidate,widths[i]);
+        const placed=candidate.videoStart ?? shotTimes[i],cut=cutWindows?.get(candidate);
+        const start=cut?.start ?? placed,end=cut?.end ?? placed+window.pictureSpan(candidate,widths[i]);
         if(playTime<start || (playTime>=end && !(playTime===totalTime && playTime===end))) continue;
         const lane=lanes[shot.indexOf(candidate)];
         if(lane>bestLane || !window.trackControls.allows(lastState.trackControls,'vis'+lane,'visual')) continue;
@@ -1815,7 +1823,8 @@ window.mountEditTimeline = function (host, ctx) {
       return;
     }
     focusShot=lastState.shots[index];focusClip=clip;
-    const elapsed=playTime-(clip.videoStart ?? shotTimes[index]);
+    let elapsed=playTime-(clip.videoStart ?? shotTimes[index]);
+    if(cutWindows?.has(clip)) elapsed=Math.max(0,Math.min(window.pictureSpan(clip,widths[index])-1e-7,elapsed));
     const offset=holdsPicture(clip,index) ? Math.min(elapsed,Math.max(0,candidateSourceSeconds(clip)-1e-6/(clip.speed || 1)))
       : elapsed*clipSpan(clip)/pictureClockSpan(clip,index);
     ctx.seek(clip,offset);

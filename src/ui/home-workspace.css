@@ -13,10 +13,9 @@
 #home-local-tools .home-entry-card {
   min-height: 44px;
   padding: 9px 10px;
-  border: 1px solid var(--hairline);
+  border: 1px solid transparent;
   border-radius: var(--r-control);
-  background: var(--glass-surface);
-  box-shadow: var(--lg-inner);
+  background: var(--hover-tint);
   font-weight: 580;
 }
 #home-local-tools .home-entry-card:is(:hover:enabled, :focus-visible) { background: var(--control-hover); }

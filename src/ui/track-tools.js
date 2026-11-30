@@ -174,6 +174,30 @@
     return lanes;
   }
 
+  // Saved placement times have millisecond precision. Adjacent clip edges can
+  // differ in seconds yet denote the same exported frame. Join only those edges
+  // on the same row, leaving overlaps, reserved gaps and full-frame gaps alone.
+  function pictureCutWindows(lanes, fps) {
+    const windows=new Map();
+    for(const cells of lanes) {
+      if(!cells?.length) continue;
+      const occupied=cells.filter(({clip})=>clip.enabled!==false).concat(reservedVideoCells(cells))
+        .sort((a,b)=>a.start-b.start);
+      let previous, end=-Infinity;
+      for(const cell of occupied) {
+        if(previous?.clip && cell.clip && end<cell.start && Math.round(end*fps)===Math.round(cell.start*fps)) {
+          const cut=Math.max(end,Math.min(cell.start,Math.round(cell.start*fps)/fps));
+          if(cut>end) windows.set(previous.clip,{...windows.get(previous.clip),end:cut});
+          if(cut<cell.start) windows.set(cell.clip,{...windows.get(cell.clip),start:cut});
+        }
+        if(cell.start+cell.span>=end) {
+          previous=cell;end=cell.start+cell.span;
+        }
+      }
+    }
+    return windows;
+  }
+
   // A placed clip keeps its montage owner, but covers time on the physical lane.
   function emptyVideoCells(cells, starts, widths) {
     const occupied = [...cells].sort((a, b) => a.start - b.start);
@@ -270,7 +294,7 @@
   }
 
   const tools = { normalizeTimelineMarkers, splitRanges, candidateVideoLanes, pinCandidateLanes, minVideoSpeed, fitVideoSpeed, videoSpeedDecision, applyVideoSpeedDecision, placedVideoSpeed, sampleVideoRate, shouldRetimeVideo, nativeVideoRate, pictureSpan, videoLaneCells, emptyVideoCells,
-    reservedVideoCells, normalizeVideoGaps, videoGroupLeaders, candidatePreferenceOwner, joinedVideoSequence, soloLaneSequence, usesPlacedVideoSource };
+    pictureCutWindows, reservedVideoCells, normalizeVideoGaps, videoGroupLeaders, candidatePreferenceOwner, joinedVideoSequence, soloLaneSequence, usesPlacedVideoSource };
   if (typeof module === 'object' && module.exports) module.exports = tools;
   else Object.assign(window, tools);
 })();

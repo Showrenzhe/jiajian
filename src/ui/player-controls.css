@@ -135,6 +135,23 @@
   scale: var(--player-zoom, 1);
 }
 .player-audio-icon { display: none; }
+#timeline-playback-status {
+  position: absolute;
+  z-index: 2;
+  inset: 10px 10px auto;
+  width: fit-content;
+  max-width: calc(100% - 20px);
+  margin-inline: auto;
+  color: var(--ink);
+  font-size: 12px;
+  pointer-events: none;
+}
+#timeline-playback-status:not(:empty) {
+  padding: 4px 9px;
+  border: 1px solid var(--hairline);
+  border-radius: 6px;
+  background: var(--surface);
+}
 .app-frame[data-mode="montage"] .preview-stage[data-audio] .player-audio-icon {
   position: absolute;
   z-index: 1;

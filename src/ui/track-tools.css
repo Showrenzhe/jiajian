@@ -127,9 +127,9 @@
   padding: 6px;
   border: 1px solid var(--glass-edge);
   border-radius: 12px;
-  background: var(--glass-surface);
+  background: var(--sheet-surface);
   backdrop-filter: var(--glass-filter);
-  box-shadow: var(--glass-shadow), 0 9px 24px color-mix(in srgb, var(--ink) 13%, transparent);
+  box-shadow: var(--lg-inner), var(--sheet-shadow);
   color: var(--ink);
   font-size: 12px;
   line-height: 1.4;

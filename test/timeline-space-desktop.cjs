@@ -248,9 +248,38 @@ async function check() {
     await read(q('.sequence-dialog[open]') + '.close()');
 
     await seek(1.84);
+    // Preparing the music must keep the workspace in place and preserve the current project message.
+    const monitorWorkspace = await read(`(() => {
+      const notice = document.getElementById('notice');
+      const panes = [...document.querySelectorAll('#editor-workspace .panel-layout-pane')];
+      const snapshot = () => panes.map(pane => pane.getBoundingClientRect().toJSON());
+      const changes = [];
+      const observer = new MutationObserver(() => changes.push(notice.textContent));
+      observer.observe(notice, {childList:true, attributes:true});
+      // Hold the real loudness check so preparation and cancellation span several painted frames.
+      const measure = musicMeasurement;
+      let release;
+      const gate = new Promise(resolve => { release = resolve; });
+      musicMeasurement = (asset, recheck) => {
+        const result = measure(asset, recheck);
+        return result && recheck === true ? gate.then(() => result) : result;
+      };
+      window.playbackLayoutCheck = {snapshot, finish() { observer.disconnect(); return changes; },
+        resume() { musicMeasurement = measure; release(); }};
+      return snapshot();
+    })()`);
+    const preparing = q('#timeline-playback-status');
+    await space();
+    await wait(preparing + '.textContent.includes("正在准备")', '音频测量等待时应在播放器里显示进度');
+    assert.deepEqual(await read('window.playbackLayoutCheck.snapshot()'), monitorWorkspace, '等待测量时四块面板应保持原位');
+    await space();
+    await read('window.playbackLayoutCheck.resume()');
+    await wait(preparing + '.textContent==="" && ' + stopped, '空格取消准备后应停在当前帧');
     await space();
     await wait('!!' + live + ' && !' + live + '.paused && ' + time + '>1.84', '含包装且分镜已填满时空格播放时间线');
     await wait(meter+'.every(v=>v>0)', '即使选中的画面没有原声，单独配乐轨也应驱动电平');
+    assert.deepEqual(await read('window.playbackLayoutCheck.finish()'), [], '播放准备和开始应保留工程提示');
+    assert.deepEqual(await read('window.playbackLayoutCheck.snapshot()'), monitorWorkspace, '播放前后四块编辑面板应原位显示');
     assert.equal(await read(q('#preview-batch-list') + '.childElementCount'), 0, '空格播放不生成批量预览');
     assert.ok(await read(tracks + ' && ' + focus), '时间线试播保留轨道和键盘焦点');
     await space();

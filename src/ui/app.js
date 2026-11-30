@@ -6123,7 +6123,8 @@ timeline = window.mountEditTimeline($('#timeline-clock'), {
   firstCover:()=>coverEditor.firstShot(),
   recognize:(asset)=>api.recognizeSpeech(asset.id),importSrt:()=>api.pickSubtitles(),cancelRecognition:()=>api.cancel(),
   captions:editVideoCaptions,slices:(asset)=>cutEditor.openSlices(asset),
-  narrationStatus:message=>sayProject(message), state:timelineState, busy:()=>Boolean(operation), thumbnail:(id,time)=>api.clipThumbnail(id,time), asset:(id)=>editAssets.get(id),
+  playbackStatus:message=>{ $('#timeline-playback-status').textContent=message; },
+  state:timelineState, busy:()=>Boolean(operation), thumbnail:(id,time)=>api.clipThumbnail(id,time), asset:(id)=>editAssets.get(id),
   getTimelineMarkers:()=>timelineMarkers,
   setTimelineMarkers(next) {
     if (operation) return false;

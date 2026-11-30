@@ -1,12 +1,10 @@
 /* Keep the existing theme clock and its ink/surface pair during theme changes. */
 :root {
   --surface-solid: var(--surface);
-  --lg-blur: 22px;
-  --lg-saturate: 145%;
   --lg-tint: var(--sheet-surface);
-  --lg-tint-thick: --appearance-color(rgb(252 252 253 / 93%), rgb(32 34 39 / 94%));
+  --lg-tint-thick: color-mix(in srgb, var(--glass-base) 91%, transparent);
   --lg-rim: var(--glass-edge);
-  --lg-rim-hi: --appearance-color(rgb(255 255 255 / 84%), rgb(255 255 255 / 25%));
+  --lg-rim-hi: --appearance-color(rgb(255 255 255 / 44%), rgb(219 233 247 / 10%));
   --lg-inner: inset 0 1px 0 var(--lg-rim-hi);
   --lg-shadow: var(--sheet-shadow);
   --r-card: 16px;
@@ -26,19 +24,19 @@
 }
 .glass--thick {
   --lg-tint: var(--lg-tint-thick);
-  --lg-blur: 32px;
+  --lg-blur: 22px;
   --lg-radius: 14px;
 }
 .glass--pill {
   --lg-radius: var(--r-pill);
-  --lg-shadow: 0 1px 3px --appearance-color(#19212e1a, #0005);
+  --lg-shadow: var(--glass-shadow);
 }
 :is(dialog:not(.color-wheel-panel), #draft-context-menu, #material-context-menu, #video-track-menu)
   :is(button, select, textarea, input:not([type]), input:is([type="text"], [type="number"], [type="url"], [type="password"], [type="search"])) {
   border-radius: var(--r-control);
 }
 .titlebar .glass {
-  --ink-surface: --over(var(--lg-tint), var(--titlebar-base), calc(87% + .07 * var(--appearance-mix)));
+  --ink-surface: --over(var(--lg-tint), var(--titlebar-base), var(--sheet-opacity));
   padding-inline: 10px;
   transition-property: scale;
 }
@@ -77,6 +75,14 @@ body:is([data-glass-dialog], [data-candidate-lifted]) .titlebar .glass { --lg-fi
   --lg-rim: var(--hairline);
 }
 :root[data-glass="off"] .titlebar .glass { --ink-surface: var(--surface-solid); }
+:root[data-glass="off"] {
+  --titlebar-fill: var(--surface-solid);
+  --glass-surface: var(--surface-solid);
+  --sheet-surface: var(--surface-solid);
+  --readout-fill: #141b23;
+}
+:root[data-glass="off"] #home-open-project { background: var(--control-fill); }
+:root[data-glass="off"] #home-open-project:hover:enabled { background: var(--control-hover); }
 
 /* Home and the monitor never appear together. Give their functional controls
    the optical surface previously occupied by the open button and readout.
