@@ -104,11 +104,16 @@ window.mountExportSettings = ({ api, projectFormat, previewAvailable, preview, f
     if (dialog.open) return;
     const request = ++generation;
     settings = undefined;
+    // Rows belong to the previous read. A click must target the current batch list.
+    ++queueRequest;
+    queueList.replaceChildren();
+    $('#export-recovery').hidden = true;
     stop.hidden = progress.hidden = true;
     $('#export-resume-results').replaceChildren();
     play.hidden = !editor || !previewAvailable();
     setBusy(false);
-    message(labels.loading);
+    message('');
+    $('#export-output-format').textContent = labels.loading;
     dialog.showModal();
     void refreshQueue();
     try {
@@ -122,9 +127,8 @@ window.mountExportSettings = ({ api, projectFormat, previewAvailable, preview, f
       sidecar.checked = saved.sidecar;
       describe();
       setBusy(working);
-      if (!working) message('');
     } catch (error) {
-      if (generation === request) message(error.message);
+      if (generation === request && dialog.open) $('#export-output-format').textContent = error.message;
     }
   }
 

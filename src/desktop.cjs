@@ -836,7 +836,7 @@ async function launchDesktop({
     if(job||pickerOpen)throw new Error('请先完成当前操作。');
     pickerOpen=true;
     try{
-      const result=await renameOutputs(dataDirectory,recent,files,prefix);
+      const result=await renameOutputs(dataDirectory,recent,files,prefix,exportQueue.recordRenames);
       for(const {from,to,name} of result.changes) {
         published.delete(from);published.add(to);
         for(const [id,asset] of catalog)if(asset.path===from){
@@ -1831,7 +1831,6 @@ async function launchDesktop({
       if(isSharedMaterialPath(record.path))await resolveOutputFile(record.path);
       await checkedMaterialPath({path:record.path,root,kind:record.kind});
     },
-    publishedPath:entryId=>recent.find(row=>row.entryId===entryId)?.path,
     async relocate(record) {
       const renamed=await resolveOutput(recent,record.path);
       if(renamed!==record.path && materialPathKey(path.dirname(renamed))===materialPathKey(path.dirname(record.path))) {

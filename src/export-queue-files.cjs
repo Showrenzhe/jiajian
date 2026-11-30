@@ -8,7 +8,13 @@ const { execFile } = require('node:child_process');
 const { promisify } = require('node:util');
 const path = require('node:path');
 const os = require('node:os');
-const { isMaterialPath, isSharedMaterialPath, isLocalPath, materialPathKey } = require('./material-path.cjs');
+const {
+  isMaterialPath,
+  isSharedMaterialPath,
+  isLocalPath,
+  materialPathKey,
+  sameWindowsShortPath,
+} = require('./material-path.cjs');
 
 const uuid = /^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/;
 const absent = (error) => {
@@ -78,15 +84,16 @@ async function canonicalDirectory(directory, io = fs) {
   const canonical = await io.realpath(directory);
   const samePath = (a, b) => materialPathKey(path.resolve(a)) === materialPathKey(path.resolve(b));
   if (!isMaterialPath(canonical)) throw Error(queueMessages.outputChanged);
-  if (!samePath(canonical, directory)) {
-    // Windows can expand a mapped drive to its SMB share. Only accept the
-    // drive-root substitution; a junction anywhere below that root is different.
-    if (!isLocalPath(directory) || !isSharedMaterialPath(canonical)) throw Error(queueMessages.outputChanged);
+  let expected = directory;
+  if (isLocalPath(directory) && isSharedMaterialPath(canonical)) {
+    // Use the existing drive mapping, never infer the server from the destination.
     const drive = path.parse(directory).root;
     const share = await io.realpath(drive);
-    if (!isSharedMaterialPath(share) || !samePath(path.join(share, path.relative(drive, directory)), canonical))
-      throw Error(queueMessages.outputChanged);
+    if (!isSharedMaterialPath(share)) throw Error(queueMessages.outputChanged);
+    expected = path.join(share, path.relative(drive, directory));
   }
+  if (!samePath(canonical, expected) && !(await sameWindowsShortPath(expected, canonical, io)))
+    throw Error(queueMessages.outputChanged);
   return materialPathKey(path.resolve(canonical));
 }
 async function directoryIdentity(directory, io = fs) {

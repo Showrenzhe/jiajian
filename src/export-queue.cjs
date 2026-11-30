@@ -69,7 +69,6 @@ function createExportQueue(
     appVersion,
     publish = noReplace,
     chooseSidecar,
-    publishedPath,
     identifyDirectory = directoryIdentity,
   } = {},
 ) {
@@ -83,6 +82,16 @@ function createExportQueue(
   };
   const stateFile = (id) => path.join(folder(id), 'state.json');
   const planFile = (id, item) => path.join(folder(id), item.id + '.json');
+  const renameFile = (batchId, entryId) => path.join(folder(batchId), entryId + '.rename.json');
+  async function recordRenames(changes) {
+    for (const { row, name } of changes) {
+      if (!uuid.test(row.batchId) || !uuid.test(row.entryId)) continue;
+      // Only unfinished items have a private snapshot. Never create a new batch
+      // or persist a path supplied by history.
+      const pending = await fs.lstat(planFile(row.batchId, { id: row.entryId })).catch(absent);
+      if (pending?.isFile()) await writeJSON(renameFile(row.batchId, row.entryId), [row.name, name]);
+    }
+  }
   const save = (batch) => writeJSON(stateFile(batch.id), batch);
   const getSettings = async () => settings((await json(preference, 4096).catch(absent)) ?? {});
   const saveSettings = (input) =>
@@ -232,6 +241,7 @@ function createExportQueue(
   }
   const result = (batch, item) => ({
     index: item.index,
+    batchId: batch.id,
     entryId: item.id,
     name: path.basename(output(batch, item)),
     path: output(batch, item),
@@ -276,19 +286,21 @@ function createExportQueue(
       item.status = 'published';
       await save(batch);
     }
-    const known = await publishedPath?.(item.id);
-    if (
-      known &&
-      materialPathKey(path.dirname(known)) === materialPathKey(batch.directory) &&
-      path.extname(known).toLowerCase() === '.' + item.extension &&
-      path.basename(known) !== path.basename(output(batch, item)) &&
-      (await matches(known, item.digest))
-    ) {
-      // Workbench renames carry the entry ID. Keep the media and use its verified new stem for the pending sidecar.
-      item.renamedName = path.basename(known);
-      await save(batch);
-    }
     if (!(await matches(output(batch, item), item.digest))) {
+      const names = await json(renameFile(batch.id, item.id), 4096).catch(absent);
+      for (const name of Array.isArray(names) ? names : []) {
+        if (
+          typeof name === 'string' &&
+          path.basename(name) === name &&
+          !/[<>:"/\\|?*\x00-\x1f]/.test(name) &&
+          path.extname(name).toLowerCase() === '.' + item.extension &&
+          (await matches(path.join(batch.directory, name), item.digest))
+        ) {
+          item.renamedName = name;
+          await save(batch);
+          return settle(batch, item, { interactive });
+        }
+      }
       item.status = 'staged';
       item.recorded = false;
       delete item.renamedName;
@@ -328,10 +340,14 @@ function createExportQueue(
           if (await matches(destination, digest)) break;
           if (!interactive || !chooseSidecar) throw Error(queueMessages.sidecarExists);
           const next = await chooseSidecar(destination);
-          if (!next || path.dirname(next) !== batch.directory || path.extname(next).toLowerCase() !== '.json')
+          if (
+            !next ||
+            path.extname(next).toLowerCase() !== '.json' ||
+            !(await sameDestination(batch, path.dirname(next)))
+          )
             throw Error(queueMessages.sidecarDirectory);
-          destination = next;
           item.sidecarName = path.basename(next);
+          destination = path.join(batch.directory, item.sidecarName);
           await save(batch);
         }
       }
@@ -352,13 +368,15 @@ function createExportQueue(
     await save(batch);
     await cleanup(batch, item);
   }
+  async function sameDestination(batch, directory) {
+    const current = await identifyDirectory(directory);
+    return (
+      current.canonical === batch.identity.canonical &&
+      (batch.volumeProof ? await ownsVolumeMarker({ ...batch, directory }) : current.key === batch.identity.key)
+    );
+  }
   async function checkDestination(batch) {
-    const current = await identifyDirectory(batch.directory);
-    if (
-      current.canonical !== batch.identity.canonical ||
-      (batch.volumeProof ? !(await ownsVolumeMarker(batch)) : current.key !== batch.identity.key)
-    )
-      throw Error(queueMessages.outputReplaced);
+    if (!(await sameDestination(batch, batch.directory))) throw Error(queueMessages.outputReplaced);
   }
   async function reconcile(batch, interactive) {
     await checkDestination(batch);
@@ -540,6 +558,6 @@ function createExportQueue(
     }
     return { batches: batches.sort((a, b) => b.createdAt - a.createdAt), unreadable };
   }
-  return { create, run, list, getSettings, saveSettings };
+  return { create, run, list, recordRenames, getSettings, saveSettings };
 }
 module.exports = { createExportQueue, settings, sidecarOf };

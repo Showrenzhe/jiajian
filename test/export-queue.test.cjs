@@ -408,11 +408,91 @@ test('a history rename before sidecar recovery uses the verified new media name 
   const id = await q.create([f.plan], f.output, { exportSettings: f.config });
   const initial = await q.run(id);
   const rows = await readHistory(f.data);
-  await renameOutputs(f.data, rows, [initial.results[0].path], '已核实的新名称');
-  const restored = f.create({ publishedPath: (entryId) => rows.find((row) => row.entryId === entryId)?.path });
+  await renameOutputs(f.data, rows, [initial.results[0].path], '已核实的新名称', q.recordRenames);
+  // UNC rows are not restored into recent works on restart. Recovery reads
+  // only this queue's recorded basename under the already authenticated volume.
+  await fs.writeFile(path.join(f.data, 'work-history.json'), '[]');
+  const restored = f.create();
   const resume = await restored.run(id);
   assert.equal(resume.failures.length, 0);
   assert.equal(resume.results[0].name, '已核实的新名称.mp4');
   assert.deepEqual((await fs.readdir(f.output)).sort(), ['已核实的新名称.json', '已核实的新名称.mp4']);
   assert.equal(f.calls.length, 1);
 });
+
+test(
+  'Windows proves real NTFS short names for sources, destination and staging; ancestor junctions stay rejected',
+  { skip: process.platform !== 'win32' },
+  async (t) => {
+    const f = await fixture(t);
+    const { directoryIdentity } = require('../src/export-queue-files.cjs');
+    const { checkedMaterialPath } = require('../src/material-path.cjs');
+    const parent = path.dirname(f.output);
+    const long = path.join(parent, 'An output folder with a long name');
+    await fs.mkdir(long);
+    const link = path.join(parent, 'FAKE~1');
+    await fs.symlink(long, link, 'junction');
+    await fs.mkdir(path.join(long, 'nested'));
+    await assert.rejects(directoryIdentity(path.join(link, 'nested')), /已改变/);
+    const { stdout } = await require('node:util').promisify(require('node:child_process').execFile)(
+      path.join(process.env.SystemRoot, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe'),
+      [
+        '-NoProfile',
+        '-NonInteractive',
+        '-Command',
+        '[Console]::OutputEncoding=[Text.UTF8Encoding]::new($false); (New-Object -ComObject Scripting.FileSystemObject).GetFolder($env:JJ_TEST_FOLDER).ShortPath',
+      ],
+      { env: { ...process.env, JJ_TEST_FOLDER: long }, windowsHide: true },
+    );
+    const short = stdout.trim();
+    if (path.basename(short).toLowerCase() === path.basename(long).toLowerCase())
+      return t.skip('volume has no NTFS short names');
+    assert.deepEqual(await directoryIdentity(short), await directoryIdentity(long));
+    const file = path.join(short, 'source.bin');
+    await fs.writeFile(file, 'bytes');
+    await checkedMaterialPath({ path: file, root: short, kind: 'video' });
+    const alternate = path.join(long, 'long-path-sidecar.json');
+    const q = f.create({
+      async publish(source, target) {
+        await fs.link(source, target);
+        if (target.endsWith('.mp4')) await fs.writeFile(target.replace(/\.mp4$/, '.json'), 'foreign');
+      },
+      chooseSidecar: () => alternate,
+    });
+    const id = await q.create([f.plan], short, { exportSettings: f.config });
+    assert.deepEqual((await q.run(id)).failures, []);
+    assert.ok((await fs.readdir(long)).some((name) => name.endsWith('.mp4')));
+    assert.equal(JSON.parse(await fs.readFile(alternate, 'utf8')).index, 0);
+  },
+);
+
+test(
+  'short-name expansion needs nonzero matching physical IDs for every differing ancestor',
+  { skip: process.platform !== 'win32' },
+  async () => {
+    const { directoryIdentity } = require('../src/export-queue-files.cjs');
+    const selected = 'C:\\Users\\RUNNER~1\\AppData\\Local\\Temp';
+    const expanded = selected.replace('RUNNER~1', 'Runner Administrator');
+    let shortId = 21n,
+      actualId = 21n,
+      reparse = false;
+    const io = {
+      realpath: async () => expanded,
+      lstat: async (name) => ({
+        isDirectory: () => true,
+        isSymbolicLink: () => name.endsWith('RUNNER~1') && reparse,
+        dev: 2n,
+        ino: name.endsWith('RUNNER~1') ? shortId : actualId,
+        birthtimeNs: 100n,
+      }),
+    };
+    assert.equal((await directoryIdentity(selected, io)).canonical, expanded.toLowerCase());
+    reparse = true;
+    await assert.rejects(directoryIdentity(selected, io), /已改变/);
+    reparse = false;
+    shortId = 22n;
+    await assert.rejects(directoryIdentity(selected, io), /已改变/);
+    shortId = actualId = 0n;
+    await assert.rejects(directoryIdentity(selected, io), /已改变/);
+  },
+);

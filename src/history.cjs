@@ -38,7 +38,7 @@ async function readHistory(directory) {
 async function remember(directory, history, results) {
   const createdAt = new Date().toISOString();
   const entries = results.filter(item=>!item.entryId || !history.some(row=>row.entryId===item.entryId))
-    .map(({ name, path: file, entryId }) => ({ name, path: file, createdAt, ...(entryId && {entryId}) }));
+    .map(({ name, path: file, entryId,batchId }) => ({ name, path: file, createdAt, ...(entryId && {entryId,batchId}) }));
   const pairs=new Map(results.filter(item=>item.entryId&&item.pairedSidecar).map(item=>[item.entryId,item.pairedSidecar]));
   if (!entries.length && !pairs.size) return;
   const rows=[...entries.reverse(),...history].slice(0,historyLimit).map(row=>
@@ -57,7 +57,7 @@ async function persist(directory,rows,paths) {
     await fs.rm(pending, { force: true });
   }
 }
-async function renameOutputs(directory,history,files,prefix) {
+async function renameOutputs(directory,history,files,prefix,recordRenames) {
   if(!safeName(prefix)||!Array.isArray(files)||files.length<1||files.length>historyLimit||new Set(files).size!==files.length)throw new Error('请选择作品并输入有效的新名称。');
   const changes=files.map((file,i)=>{
     const row=history.find(item=>item.path===file);
@@ -97,6 +97,7 @@ async function renameOutputs(directory,history,files,prefix) {
       const c=changes.find(change=>change.row===row);
       return c?{...row,name:c.name,path:c.to,originalName:row.originalName??row.name,pairedSidecar:c.pairedSidecar}:row;
     });
+    await recordRenames?.(changes);
     await persist(directory,rows,paths);
     history.splice(0,history.length,...rows);history[redirects]=paths;
   }catch(error){

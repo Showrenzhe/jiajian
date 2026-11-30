@@ -227,7 +227,21 @@ async function scenario(root, phase) {
         windowsVirtualKeyCode: 27,
       });
     await wait('!document.querySelector("#export-settings-dialog").open');
+    // The frozen queue can still run when the separate preference record cannot be read.
+    await fs.writeFile(path.join(root, 'profile', 'export-settings.json'), '[]');
+    // At the instant of reopening, no control from a previous queue read can accept input.
+    await read(`document.querySelector('#export-settings-dialog').addEventListener('beforetoggle',event=>{
+      if(event.newState==='open') window.staleResumeButton=!!document.querySelector('#export-queue-list button:enabled');
+    },{once:true})`);
     await click('#export-recovery-entry');
+    assert.equal(await read('window.staleResumeButton'), false);
+    await wait(
+      'document.querySelector("#export-output-format").textContent.includes("导出设置无效") && document.querySelector("#export-preferences").disabled',
+    );
+    await wait('document.querySelector("#export-queue-list button:enabled")?.checkVisibility()');
+    await read(
+      'Promise.allSettled(document.querySelector("#export-settings-dialog").getAnimations().map(a=>a.finished)).then(()=>true)',
+    );
     await click('#export-queue-list button');
     await wait('!operation && document.querySelector("#export-settings-status").textContent.includes("导出完成")');
     assert.match(await read('document.querySelector("#export-resume-results").textContent'), /软件 x264/);
