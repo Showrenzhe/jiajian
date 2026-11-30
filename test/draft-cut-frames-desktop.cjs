@@ -64,7 +64,7 @@ async function check() {
   await ffmpeg(['-f','lavfi','-i','sine=frequency=550:duration=2',twoSeconds]);
   const continuousProject=path.join(root,'倍速画面与连续音轨.sdworkbench');
   await saveProject(continuousProject,{...config,keepAudio:true,priority:'voice',narrationMode:'segmented',segmentNarrationIds:[['speech']],
-    musicIds:['speech'],shotSettings:[{duration:2}],shots:[[
+    musicMix:{mode:'legacy'},musicIds:['speech'],shotSettings:[{duration:2}],shots:[[
       {id:'video',start:0,end:11.34,speed:5.67,speedMode:'legacy',autoFitSpeed:true,videoStart:0,videoDuration:2,videoFit:'hold'}
     ]]},new Map([['video',await inspectAsset(fastSource,'video')],['speech',await inspectAsset(twoSeconds,'audio')]]));
   const projects=[project,plain,layered,fastProject,continuousProject];
