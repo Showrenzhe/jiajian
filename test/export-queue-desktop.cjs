@@ -91,6 +91,16 @@ async function scenario(root, phase) {
   wc.setBackgroundThrottling(false);
   wc.debugger.attach();
   const read = (expr) => wc.executeJavaScript(expr, true);
+  await read(`window.exportClickTrace={};
+    for(const type of ['pointerdown','click']) document.addEventListener(type, event=>{
+      if(!event.isTrusted) return;
+      const trace=window.exportClickTrace;
+      trace[type]={
+        matches:event.composedPath().some(node=>node.matches?.(trace.selector || ':not(*)')),
+        target:event.target.id || event.target.className || event.target.tagName,
+        x:event.clientX, y:event.clientY
+      };
+    }, true);`);
   async function wait(expr, timeout = 45000) {
     for (const deadline = Date.now() + timeout; Date.now() < deadline;) {
       if (await read('Boolean(' + expr + ')')) return;
@@ -104,7 +114,17 @@ async function scenario(root, phase) {
   async function click(selector) {
     for (const deadline = Date.now() + 5000; ;) {
       try {
-        await clickVisible(wc, selector);
+        await read(
+          'window.exportClickTrace = {selector:' +
+            JSON.stringify(selector) +
+            ', expectClick:document.querySelector(' +
+            JSON.stringify(selector) +
+            ')?.matches("button, input[type=checkbox], [role=option]")}',
+        );
+        await clickVisible(wc, selector, 'left', { stableFrames: 3 });
+        const trace = await read('new Promise(resolve=>requestAnimationFrame(()=>resolve(window.exportClickTrace)))');
+        assert.ok(trace.pointerdown?.matches, '指针实际按下的控件不符 ' + JSON.stringify(trace));
+        if (trace.expectClick) assert.ok(trace.click?.matches, '点击未送达目标控件 ' + JSON.stringify(trace));
         return;
       } catch (error) {
         if (!error.message.includes('无法点击可见的控件') || Date.now() > deadline) throw error;
@@ -121,6 +141,7 @@ async function scenario(root, phase) {
     await wait('document.querySelector(".draft-open")');
     await click('.draft-open');
     await wait('mode==="montage" && !operation && !document.querySelector("#prepare-preview").disabled');
+    await wait('!document.documentElement.classList.contains("workspace-transitioning")');
     if (await read('document.querySelector("#editing-tour button")?.checkVisibility()'))
       await click('#editing-tour button');
     await click('#prepare-preview');
