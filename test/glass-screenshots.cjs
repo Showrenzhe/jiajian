@@ -25,6 +25,7 @@ module.exports = async function capture({win,wc,read,click,wait,key,select,ready
   await fs.mkdir(output,{recursive:true});
   const results = [];
   const bounds = [];
+  const fullFilters = new Map();
   const video = '.sequence-video [data-move-candidate]';
   const menu = '#video-track-menu';
   const dialog = '#editing-help-dialog';
@@ -72,12 +73,25 @@ module.exports = async function capture({win,wc,read,click,wait,key,select,ready
           filtered.push({node:name+pseudo,filter:css.backdropFilter});
         }
       }
+      const materialNode = document.querySelector(${JSON.stringify(selector === '#editor-workspace' ? '#player-transport' : selector === '#home' ? '#home-local-tools' : selector)});
+      const css = getComputedStyle(materialNode);
+      const ctx = document.createElement('canvas').getContext('2d');
+      ctx.fillStyle = css.backgroundColor;
+      ctx.fillRect(0,0,1,1);
+      const material = { alpha:ctx.getImageData(0,0,1,1).data[3], filter:css.backdropFilter };
       const title=box(document.querySelector('.titlebar'));
-      return {surface:box(document.querySelector(${JSON.stringify(selector)})),title,surfaces,filtered};
+      return {surface:box(document.querySelector(${JSON.stringify(selector)})),title,surfaces,filtered,material};
     })()`);
-    assert.ok(info.filtered.length <= (mode==='off' ? 0 : 4), JSON.stringify({selector,mode,filtered:info.filtered}));
+    assert.ok(info.filtered.length <= (mode==='full' ? 4 : 0), JSON.stringify({selector,mode,filtered:info.filtered}));
     assert.ok(info.surfaces.length <= 4, JSON.stringify({selector,mode,surfaces:info.surfaces}));
     if(mode==='full') assert.ok(info.filtered.length>0, selector+' 完整档应有实际玻璃采样');
+    if (['#home', '#editor-workspace', menu, dialog].includes(selector)) {
+      assert.equal(info.material.alpha===255, mode==='off', JSON.stringify({selector,mode,material:info.material}));
+      if (mode==='full') {
+        if (fullFilters.has(selector)) assert.equal(info.material.filter, fullFilters.get(selector),selector+' 浅深外观使用相同光学效果');
+        fullFilters.set(selector,info.material.filter);
+      }
+    }
     const functional=selector==='#editor-workspace' ? '#player-transport' : selector==='#home' ? '#home-local-tools' : null;
     if (functional) {
       assert.equal(info.filtered.some(row=>row.node===functional),mode==='full',
@@ -154,7 +168,7 @@ module.exports = async function capture({win,wc,read,click,wait,key,select,ready
   for (const [width,height] of [[1366,768],[1920,1080]]) {
     win.setContentSize(width,height);
     await moving();
-    for (const theme of ['light','dark']) for (const mode of ['full','off']) {
+    for (const theme of ['light','dark']) for (const mode of ['full','lite','off']) {
       const name=[width+'x'+height,theme,mode].join('-');
       await click('#app-settings');
       await click('label:has(input[name="appearance"][value="'+theme+'"])');
@@ -246,5 +260,5 @@ module.exports = async function capture({win,wc,read,click,wait,key,select,ready
     }
   }
   await fs.writeFile(path.join(output,'measurements.json'),JSON.stringify({bounds,results},null,2));
-  console.log('33 张实际窗口截图、8 组亮暗缩略图文字对比度、玻璃层数及界面边界检查通过。');
+  console.log('浅深外观三档截图、亮暗缩略图文字对比度、玻璃层数及界面边界检查通过。');
 };

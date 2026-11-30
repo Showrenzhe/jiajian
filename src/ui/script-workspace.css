@@ -20,7 +20,7 @@
   gap: 8px 20px;
   padding: 12px var(--script-inset);
   background: var(--glass-surface);
-  backdrop-filter: blur(17px) saturate(120%);
+  backdrop-filter: var(--glass-filter);
 }
 .script-title-area { gap: 7px; }
 .script-title-area h1 { margin: 0; font-size: 16px; font-weight: 600; }

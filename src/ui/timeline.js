@@ -111,7 +111,7 @@ window.mountEditTimeline = function (host, ctx) {
     return scales.sort((a,b)=>a-b);
   }
   const draftTransport=window.draftTimeline.transport(document.querySelector('.preview-stage'),{
-    musicBus:ctx.musicBus, musicError:()=>ctx.narrationStatus(window.editorMessages.musicMix.playbackFailed),
+    musicBus:ctx.musicBus, musicError:()=>ctx.playbackStatus(window.editorMessages.musicMix.playbackFailed),
     previewSource:ctx.previewSource, handoff:ctx.previewHandoff, getRange:()=>editControls.range(),
     tick:(time)=>{playTime=time;syncCursor();ctx.draftTick?.();}, changed:(playing)=>ctx.draftPlaybackChanged?.(playing),
   });
@@ -127,12 +127,16 @@ window.mountEditTimeline = function (host, ctx) {
     const layout=window.draftTimeline.timing(state,clipSpan,ctx.asset,focus);
     return window.draftTimeline.makePlan(state,layout,ctx.asset,window.waveformSource,focus);
   }
-  let playbackRequest=0, waitingForNarration=false;
+  let playbackRequest=0, waitingForNarration=false, preparationTimer;
+  function clearPlaybackStatus() {
+    clearTimeout(preparationTimer);
+    ctx.playbackStatus('');
+  }
   function cancelNarrationPlayback() {
     ++playbackRequest;
+    clearPlaybackStatus();
     if (!waitingForNarration) return false;
     waitingForNarration=false;
-    ctx.narrationStatus('');
     return true;
   }
   async function toggleDraftPlayback(direction) {
@@ -156,13 +160,15 @@ window.mountEditTimeline = function (host, ctx) {
     if (jobs.size) {
       const key=lastKey, focus=focusClip;
       waitingForNarration=true;
-      ctx.narrationStatus(proposed.some(entry=>entry.smartMusic) ? window.editorMessages.musicMix.preparing : window.editorMessages.narrationTrim.measuring);
+      const message=proposed.some(entry=>entry.smartMusic) ? window.editorMessages.musicMix.preparing : window.editorMessages.narrationTrim.measuring;
+      // Cached measurements often finish before another frame needs painting.
+      preparationTimer=setTimeout(()=>ctx.playbackStatus(message),200);
       const ready=await Promise.all(jobs);
       if (request!==playbackRequest) return;
       waitingForNarration=false;
-      ctx.narrationStatus('');
+      clearPlaybackStatus();
       if (key!==lastKey || focus!==focusClip || ctx.busy()) return;
-      if (ready.includes(false)) {ctx.narrationStatus(window.editorMessages.narrationTrim.unavailable);return;}
+      if (ready.includes(false)) {ctx.playbackStatus(window.editorMessages.narrationTrim.unavailable);return;}
       issues.clear();
       proposed=draftPlan(report);
     }
