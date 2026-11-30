@@ -186,6 +186,27 @@ test('draft text uses actual clip positions, subtitle tracks, export switch and 
   assert.deepEqual(read(),[['片名',.25,.75]]);
 });
 
+test('automatic draft captions preserve narration cuts, mapped pauses, shot boundaries and manual cues', () => {
+  const {makePlan,narrationTimeline} = require('../src/ui/draft-transport.js');
+  const {waveformSource} = require('../src/ui/waveform.js');
+  const audio = {kind:'audio',url:'test://a',duration:4,narrationPauses:[{start:1.65,end:1.75}]};
+  const clip = {asset:{kind:'video',id:'v',url:'test://v',duration:2},start:0,end:1};
+  const entry = {name:'台词',cues:[{start:0,end:400,text:'甲'},{start:400,end:800,text:'乙'},
+    {start:1600,end:2000,text:'丙'},{start:2000,end:2400,text:'丁'},
+    {start:2400,end:2800,text:'锁定',manual:true}]};
+  const state = {shots:[[clip],[clip]],settings:[],whole:[],segments:[[audio],[audio]],segmented:true,
+    priority:'picture',music:[],muted:new Set(),pack:{global:[],composites:[],wholeNarration:[],segmentNarration:[]},
+    voiceSpeed:()=>2,voiceOffset:()=>0,voiceVolume:()=>100,voiceCaption:()=>entry,
+    voiceRanges:shot=>shot===state.shots[0] ? [{start:0,end:.8},{start:1.6,end:2.8}] : [{start:0,end:.8}],
+    captionTracks:[0,1].map(shot=>({shot,row:0,entry})),subtitleStyle:{layout:{mode:'auto'}},narrationTrim:{mode:'smart'}};
+  const timing = {starts:[0,1],widths:[1,1],total:2};
+  const pages = makePlan(state,timing,()=>null,waveformSource).filter(row=>row.text);
+  assert.deepEqual(pages.map(c=>[c.text,c.start,c.end]),[
+    ['甲乙',0,.4],['丙丁',.4,.8],['锁定',.8,1],['甲乙',1,1.4]]);
+  const cues = narrationTimeline(state,timing).captions(true);
+  assert.deepEqual(cues.find(c=>c.name==='丙').pauses,[450]);
+});
+
 test('legacy candidates fill unreserved video rows without stealing explicitly placed rows', () => {
   const { candidateVideoLanes }=require('../src/ui/track-tools.js');
   const clips=[{id:'first'},{id:'moved',videoLane:3},{id:'second'},{id:'pinned',videoLane:0}];

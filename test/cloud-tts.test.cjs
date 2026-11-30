@@ -177,7 +177,8 @@ test('Breeze Blue pages all account voices, auditions redirected samples without
   for (const id of ['voc_01', 'voc_02']) assert.deepEqual(await fs.readFile((await provider.sample(id)).path), audio);
   const result = await provider.synthesize({ voiceId: 'voc_01', text: '你好。再见！', speed: 1.25, volume: 65 });
   assert.deepEqual(await fs.readFile(result.path), audio);
-  assert.deepEqual(result.captions, [{ start: 100, end: 300, text: '你好。' }, { start: 400, end: 800, text: '再见！' }]);
+  assert.deepEqual(result.captions, [{ start: 100, end: 300, text: '你好。', words:[{text:'你好',start:100,end:300}] },
+    { start: 400, end: 800, text: '再见！', words:[{text:'再见',start:400,end:800}] }]);
   await assert.rejects(provider.synthesize({ voiceId: 'voc_01', text: '字'.repeat(1001) }), /1000/);
   await assert.rejects(createCloudTts({ provider: 'breezeblue' }).listVoices(), /API Key/);
 });

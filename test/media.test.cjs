@@ -138,6 +138,81 @@ const montage = {
   musicIds: ['music'], musicVolume: 50, count: 2,
 };
 
+test('auto caption pages use edited clocks and do not merge across a source cut, shot, lane or manual cue', () => {
+  const video={kind:'video',duration:12,name:'原片',width:640,height:480,videoIndex:0};
+  const audio={kind:'audio',duration:4,name:'原声',audioIndex:0};
+  const catalog=new Map([['clip',video],['voice',audio]]);
+  const track={name:'已有词时间',cues:[
+    {start:0,end:400,text:'甲',words:[{start:100,end:300,text:'甲'}]},
+    {start:400,end:800,text:'乙'}, {start:1600,end:2000,text:'丙'}, {start:2000,end:2400,text:'丁'},
+    {start:2400,end:2800,text:'锁定',manual:true,highlights:[{word:'锁定',color:'#ff00ff'}]},
+  ]};
+  const config={...montage,count:1,musicIds:[],fps:30,shots:[[{id:'clip',start:0,end:1}],[{id:'clip',start:0,end:1}]],
+    narrationMode:'segmented',segmentNarrationIds:[['voice'],['voice']],generatedCaptions:{voice:track},
+    segmentVoiceCuts:[[{ranges:[{start:0,end:.8},{start:1.6,end:2.8}],speed:2}],[{ranges:[{start:0,end:.8}],speed:2}]],
+    timelineCaptions:{name:'粘贴',cues:[{start:1000,end:1250,text:'粘贴'}]},
+    priority:'picture',subtitleStyle:{layout:{mode:'auto'}},narrationTrim:{mode:'smart'}};
+  const original=structuredClone(config);
+  const [plan]=planMontage(config,catalog);
+  assert.deepEqual(plan.subtitles.cues.map(c=>[c.text,c.start,c.end]),[
+    ['甲乙',0,400],['丙丁',400,800],['锁定',800,1000],['甲乙',1000,1400],['粘贴',1000,1250]]);
+  assert.deepEqual(plan.subtitles.cues[2].highlights,track.cues[4].highlights);
+  assert.deepEqual(config,original);
+  const [legacy]=planMontage({...config,subtitleStyle:{layout:{mode:'legacy'}}},catalog);
+  assert.deepEqual(legacy.subtitles.cues[0].words,[{start:50,end:150,text:'甲'}]);
+  const wide='x'.repeat(55);
+  const [warning]=planMontage({...config,timelineCaptions:{name:'超宽',cues:[{start:0,end:1200,text:wide}]}},catalog);
+  assert.ok(warning.captionWarnings.includes('wide'));
+  const {createPreviewBatch}=require('../src/preview-plans.cjs');
+  assert.deepEqual(createPreviewBatch(config,catalog,[warning]).entries[0].captionWarnings,warning.captionWarnings);
+
+  const text='一二三四五六七八九十春夏秋冬东西南北山川日月星辰松柏江河';
+  const sourceTime=i=>i<=16 ? i*520 : 8320+(i-16)*120;
+  const words=Array.from(text,(character,i)=>({text:character,start:sourceTime(i),end:sourceTime(i+1)}));
+  const timed={name:'词时间',cues:[{text,words,start:0,end:12000}]};
+  const [wordPlan]=planMontage({...montage,count:1,musicIds:[],narrationId:'voice',narrationSpeed:2,
+    subtitles:timed,shots:[[{id:'clip',start:0,end:12,speed:2,videoSubtitles:timed}]],
+    subtitleStyle:{layout:{mode:'auto',columns:8}}},new Map([['voice',{...audio,duration:12}],['clip',video]]));
+  assert.equal(wordPlan.subtitles.cues[0].end,4160);
+  assert.deepEqual(wordPlan.subtitles.cues,wordPlan.videoSubtitles.cues);
+});
+
+test('three aspect ratios keep both outlined lines inside the burn-in safe area in inspector, source and narration renders',async t=>{
+  const {previewSubtitleStyle}=require('../src/media.cjs');
+  const {catalog,output}=await fixtureDirectory(t);
+  const cue={start:40,end:360,text:'竖笔与描边\n第二行 iPhone 16',manual:true};
+  for (const [ratio,position,align,x,y] of [['9:16','custom','right',100,0],['1:1','bottom','left',0,0],
+    ['16:9','top','right',0,0],['1:1','middle','center',0,0]]) {
+    const style={position,align,x,y,font:'arial',size:28,margin:0,outlineWidth:7,outlineColor:'#ff3333',
+      textColor:'#ffff00',spacing:2,layout:{mode:'auto',safeArea:true}};
+    const [plan]=planMontage({...montage,count:1,musicIds:[],ratio,subtitleStyle:style,
+      shots:[[{id:'blue',start:0,end:.8,videoSubtitles:{name:'画面',cues:[cue]}}]],
+      subtitles:{name:'口播',cues:[{...cue,start:400,end:740}]}},catalog);
+    const png=path.join(output,position+'.png');
+    await fs.writeFile(png,await previewSubtitleStyle({style,ratio,cue}));
+    const batch=await exportBatch([plan],output);
+    assert.deepEqual(batch.failures,[]);
+    const [w,h]=plan.size.map(n=>n/2);
+    async function bounds(file,when) {
+      const pixels=await ffmpeg([...(when?['-ss',when]:[]),'-i',file,'-frames:v','1','-vf','scale='+w+':'+h,'-pix_fmt','rgba','-f','rawvideo','pipe:1']);
+      let x1=w,y1=h,x2=-1,y2=-1;
+      for(let pos=0;pos<pixels.length;pos+=4) {
+        if(pixels[pos+3]<64 || pixels[pos]<80 || pixels[pos]<pixels[pos+2]*1.15) continue;
+        const col=(pos/4)%w,row=Math.floor(pos/4/w);
+        x1=Math.min(x1,col);x2=Math.max(x2,col);y1=Math.min(y1,row);y2=Math.max(y2,row);
+      }
+      assert.ok(x2-x1>30 && y2-y1>20,'两行烧录字幕应该可见');
+      assert.ok(x1>=w*.1-1 && y1>=h*.1-1 && x2<w*.9+1 && y2<h*.9+1,JSON.stringify({ratio,x1,x2,y1,y2}));
+      return [x1,y1,x2,y2];
+    }
+    const reference=await bounds(png);
+    for(const when of ['0.15','0.55']) {
+      const burned=await bounds(batch.results[0].path,when);
+      assert.ok(reference.every((value,i)=>Math.abs(value-burned[i])<=2),JSON.stringify({ratio,reference,burned}));
+    }
+  }
+});
+
 test('anchors whole narration to a reordered shot and burns only the selected video captions',async(t)=>{
   const {catalog,output}=await fixtureDirectory(t);
   const caption={name:'重点字',cues:[{start:100,end:450,text:'测试 SALE',highlights:[{word:'SALE',color:'#ffff00'}]}]};

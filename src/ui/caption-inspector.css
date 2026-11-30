@@ -182,6 +182,11 @@ input[value="right"] + .caption-align-symbol { --align-edge: right; }
   #caption-preview-text { border: 1px solid FieldText; }
   #caption-preview-text:focus-visible { outline-color: Highlight; }
 }
+@font-face {
+  font-family: 'Jiajian Caption Fallback';
+  src: url('./fonts/caption-fallback.otf') format('opentype');
+  font-display: swap;
+}
 #caption-feedback { margin:6px 0 0; }
 #caption-enlarge { display:block; margin:2px 0 4px auto; }
 #caption-zoom-dialog { width:fit-content; max-width:92vw; padding:12px; border:1px solid #464e58; border-radius:8px; background:#1e2228; color:#e9edf1; }

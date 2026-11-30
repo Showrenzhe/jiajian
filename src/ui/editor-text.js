@@ -24,7 +24,11 @@ window.mountEditorTextTools = function (ctx) {
       };
       function captions(track) {
         for(const cue of track?.cues ?? []) {
-          cue.text=replace(cue.text);
+          const text = replace(cue.text);
+          if (text === cue.text) continue;
+          cue.text = text;
+          cue.manual = true;
+          delete cue.words;
           if(cue.highlights) cue.highlights=cue.highlights.filter((m)=>cue.text.includes(m.word));
         }
       }
@@ -42,7 +46,13 @@ window.mountEditorTextTools = function (ctx) {
       }
       if(match('subtitle')) {
         captions(config.subtitles);for(const t of config.extraWholeTracks ?? []) captions(t.subtitles);
-        for(const [id,t] of Object.entries(config.generatedCaptions ?? {})){if(typeof t==='string') config.generatedCaptions[id]=replace(t);else captions(t);}
+        captions(config.timelineCaptions);
+        for(const [id,track] of Object.entries(config.generatedCaptions ?? {})) {
+          if (typeof track === 'string') {
+            const text = replace(track);
+            if (text !== track) config.generatedCaptions[id] = ctx.manualNarrationCaption(id, text);
+          } else captions(track);
+        }
         for(const shot of config.shots ?? []) for(const clip of shot) captions(clip.videoSubtitles);
       }
       if(singleShot) {

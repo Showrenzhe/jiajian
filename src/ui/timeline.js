@@ -524,7 +524,7 @@ window.mountEditTimeline = function (host, ctx) {
         const {duration,...cue}=structuredClone(clipboard.data);
         const start=Math.round(position.time*1000);
         if(position.time>=totalTime) throw Error('请将播放头移到时间轴结束前。');
-        s.timelineCaptions.push({...cue,start,end:start+duration});
+        s.timelineCaptions.push({...cue,start,end:start+duration,manual:true});
         ctx.change();
       }
       ctx.notify('已粘贴'+clipboard.kind+'。');
@@ -1383,7 +1383,7 @@ window.mountEditTimeline = function (host, ctx) {
           const begin=input('number',start,0,null,.001),end=input('number',cue.end/1000,0,null,.001);
           d.field('入点（秒）',begin);d.field('出点（秒）',end);
           d.save(()=>{if(!words.value.trim() || !(end.valueAsNumber>begin.valueAsNumber)) throw Error('请填写字幕并检查起止时间。');
-            Object.assign(cue,{text:words.value.trim(),start:Math.round(begin.valueAsNumber*1000),end:Math.round(end.valueAsNumber*1000)});});
+            editCue(cue,words.value.trim(),Math.round(begin.valueAsNumber*1000),Math.round(end.valueAsNumber*1000));});
           d.wrapper.showModal();
         };
       }
@@ -2506,6 +2506,17 @@ window.mountEditTimeline = function (host, ctx) {
       if(refreshFrame===undefined) queueZoomLayout();
     } else refresh();
   }).observe(host);
+  function editCue(cue, text, start, end) {
+    if (cue.start === start && cue.end === end && cue.text === text) return false;
+    Object.assign(cue,{text,start,end,manual:true});
+    delete cue.words;
+    if (cue.highlights) {
+      cue.highlights = cue.highlights.filter(mark=>text.includes(mark.word));
+      if (!cue.highlights.length) delete cue.highlights;
+    }
+    return true;
+  }
+
   async function editCaptions(asset, original, focusCue=0) {
     const d=dialog('字幕 · '+asset.name);
     const duration=asset.duration || 3;
@@ -2525,8 +2536,18 @@ window.mountEditTimeline = function (host, ctx) {
         const highlights=[...new Set(marked.value.split(/[,，、]/).map((word)=>word.trim()).filter(Boolean))].map((word)=>({
           word,color:old.find((m)=>m.word===word)?.color ?? markColor.value,
         }));
-        cues[cursor]={start:Math.round(start.valueAsNumber*1000),end:Math.round(end.valueAsNumber*1000),text:words.value,...(highlights.length && {highlights})};
+        const cue = cues[cursor];
+        const from = Math.round(start.valueAsNumber * 1000), until = Math.round(end.valueAsNumber * 1000);
+        const changed = editCue(cue,words.value,from,until);
+        setHighlights(cue, changed ? highlights.filter(mark=>cue.text.includes(mark.word)) : highlights);
       }
+    }
+    function setHighlights(cue, highlights) {
+      const old = cue.highlights ?? [];
+      if (old.length === highlights.length && old.every((item, i) => item.word === highlights[i].word && item.color === highlights[i].color)) return;
+      cue.manual = true;
+      if (highlights.length) cue.highlights = highlights;
+      else delete cue.highlights;
     }
     function display() {
       picker.replaceChildren(...cues.map((cue,i)=>new Option((i+1)+'  '+(cue.start/1000).toFixed(2)+'s   '+cue.text,i)));
@@ -2539,7 +2560,7 @@ window.mountEditTimeline = function (host, ctx) {
       if(cue && media.readyState) media.currentTime=cue.start/1000;
     }
     picker.onchange=()=>{const index=picker.selectedIndex;read();cursor=index;display();};
-    const add=btn('添加一句',()=>{read();const at=Math.min(Math.max(0,duration-.1),media.currentTime || 0);cues.push({start:Math.round(at*1000),end:Math.round(Math.min(duration,at+2)*1000),text:''});cursor=cues.length-1;display();words.focus();});
+    const add=btn('添加一句',()=>{read();const at=Math.min(Math.max(0,duration-.1),media.currentTime || 0);cues.push({start:Math.round(at*1000),end:Math.round(Math.min(duration,at+2)*1000),text:'',manual:true});cursor=cues.length-1;display();words.focus();});
     const remove=btn('移除本句',()=>{if(cues[cursor]) cues.splice(cursor,1);display();});
     let processing=false;
     async function loadTrack(recognize) {
@@ -2558,7 +2579,7 @@ window.mountEditTimeline = function (host, ctx) {
     markTools.append(btn('标记选中文字',()=>{
       const word=words.value.slice(words.selectionStart,words.selectionEnd).trim();
       if(!word || !cues[cursor]) {d.message.textContent='请先在字幕内容中选中文字。';return;}
-      read();const cue=cues[cursor];cue.highlights=[...(cue.highlights ?? []).filter((m)=>m.word!==word),{word,color:markColor.value}];display();
+      read();const cue=cues[cursor];setHighlights(cue,[...(cue.highlights ?? []).filter((m)=>m.word!==word),{word,color:markColor.value}]);display();
     }),btn('自动标记数字与关键词',()=>{
       read();
       const stop=new Set('一个 这个 那个 可以 我们 他们 然后 还是 现在 就是 这里 因为 什么 这样 已经'.split(' '));
@@ -2571,10 +2592,10 @@ window.mountEditTimeline = function (host, ctx) {
         const numbers=cue.text.match(/\d+(?:[.,]\d+)?(?:[%％折元块天年月秒斤升件倍度克毫升]*)/g) ?? [];
         const terms=[...counts].filter(([term,n])=>n>=2 && cue.text.includes(term)).sort((a,b)=>b[1]-a[1]).map(([word])=>word);
         const highlights=[...new Set([...numbers,...terms])].slice(0,3).map((word)=>({word,color:markColor.value}));
-        if(highlights.length) cue.highlights=highlights;
+        if(highlights.length) setHighlights(cue,highlights);
       }
       display();d.message.textContent='已按数字与重复关键词标记，可逐句调整。';
-    }),btn('统一重点字颜色',()=>{read();for(const cue of cues) for(const m of cue.highlights ?? []) m.color=markColor.value;display();}));
+    }),btn('统一重点字颜色',()=>{read();for(const cue of cues) if(cue.highlights) setHighlights(cue,cue.highlights.map(mark=>({...mark,color:markColor.value})));display();}));
     d.body.append(markTools);
     d.save(()=>{
       read();

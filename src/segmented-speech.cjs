@@ -6,6 +6,7 @@ const { mediaTool } = require('./media-tool.cjs');
 const { execFile } = require('node:child_process');
 const { inspectAsset, recognizeLocalSpeech, runTool } = require('./media.cjs');
 const { detectPauses, processAudio, retimeCaptions } = require('./audio-tools.cjs');
+const { mapCaptionWords } = require('./ui/narration-trim.js');
 
 const characters = (text) => Array.from(text.normalize('NFKC').toLowerCase().replace(/[^\p{L}\p{N}]/gu, ''));
 
@@ -161,9 +162,14 @@ async function synthesizeSegmented({ provider, jobs, speed, volume, pitch, trimP
       ...(splitTimes.length ? ['-f', 'segment', '-segment_times', splitTimes.join(','), '-reset_timestamps', '1',
         '-segment_start_number', '1', '配音-%04d.wav'] : [name(1)])], { signal, cwd: folder });
     const results = [];
+    const sourceWords = generated.captions?.flatMap(cue=>cue.words ?? []);
     for (const [i, range] of ranges.entries()) {
       let asset = await inspectAsset(path.join(folder, name(i + 1)), 'audio', { signal });
-      let timedCaptions = range.cues.map(cue => ({ ...cue, end: Math.min(cue.end, Math.round(asset.duration * 1000)) }))
+      let timedCaptions = range.cues.map(cue => {
+        const end = Math.min(cue.end, Math.round(asset.duration * 1000));
+        const words = mapCaptionWords(sourceWords,ms=>ms-range.start,cue.start,end);
+        return {...cue,end,...(words?.length && {words})};
+      })
         .filter(cue => cue.end > cue.start);
       if (!timedCaptions.length) throw new Error('分镜台词超出了切分后的音频时长。');
       if (trimPauses) {

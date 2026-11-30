@@ -142,8 +142,10 @@ function packagingChoices(pack, shotCount) {
 
 function scheduleLayers({ pack, selection, catalog, clips, duration, wholeIndex, narration, voiceStart=0, narrationSpeed=1, narrationMap=undefined }) {
   const result = [];
+  let interval = 0;
   // Each owner has its own clock. Seek and tempo convert an owner's source range into final output seconds.
   function add(items, offset, span, seek = 0, tempo = 1) {
+    interval++;
     for (const layer of items ?? []) {
       const asset = layer.id ? catalog.get(layer.id) : null;
       const speed = layer.speed ?? 1;
@@ -153,7 +155,8 @@ function scheduleLayers({ pack, selection, catalog, clips, duration, wholeIndex,
       const start = offset + (sourceStart - seek) / tempo;
       const end = Math.min(duration, offset + (sourceEnd - seek) / tempo);
       if (end <= start || !Number.isFinite(end)) continue;
-      result.push({ ...layer, start, end, mediaStart: (sourceStart - layer.start)*speed+(layer.mediaOffset ?? 0), tempo: tempo*speed, ...(asset && { asset }) });
+      result.push({ ...layer, start, end, ...(layer.sourceCaption && {captionGroup:interval}),
+        mediaStart: (sourceStart - layer.start)*speed+(layer.mediaOffset ?? 0), tempo: tempo*speed, ...(asset && { asset }) });
     }
   }
   function addNarrationLayers(items, offset, map) {

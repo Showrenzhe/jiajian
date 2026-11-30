@@ -45,7 +45,8 @@ async function makeProject(root) {
     config.shots.push([{ id: 'vfr', start: .2, end: 1, speed: 2 }]);
     config.shotTransitions = [{ kind: 'fade-black', duration: .2 }, null];
     config.timelineCaptions = { name: '测试字幕', cues: [{ start: 400, end: 600, text: 'FRAME 12' }] };
-    config.subtitleStyle = { size: 32, textColor: '#ffffff', position: 'bottom' };
+    // Keep the original golden project’s SRT placement when saving this fixture in the current format.
+    config.subtitleStyle = { size: 32, textColor: '#ffffff', position: 'bottom', layout: {mode:'legacy'} };
   }
   const project = path.join(root, '黄金帧.jiajian');
   await saveProject(project, config, catalog);

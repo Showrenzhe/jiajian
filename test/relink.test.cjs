@@ -32,6 +32,7 @@ test('moves a folder, saves offline, relinks by name and size, then opens a new 
     musicIds: ['audio'],
     musicVolume: 20,
     batchRandom: {algorithm:1,seed:'0123456789abcdef0123456789abcdef',minDifferentShots:1,avoidSameOpening:true},
+    subtitleStyle: {size:18,textColor:'#ffffff',outlineColor:'#000000',position:'bottom',layout:{mode:'auto',columns:0,safeArea:true}},
     narrationTrim: smartDefaults, musicMix: require('../src/ui/music-mix.js').smartDefaults,
     count: 1,
   };
@@ -43,14 +44,14 @@ test('moves a folder, saves offline, relinks by name and size, then opens a new 
     legacy = path.join(root, '旧工程.sdworkbench');
   await saveProject(project, config, catalog);
   const initialBatch = createPreviewBatch(config,catalog).entries;
-  assert.equal(JSON.parse(await fs.readFile(project)).version, 7);
+  assert.equal(JSON.parse(await fs.readFile(project)).version, 8);
   await fs.rename(before, after);
   const offline = await loadProject(project, undefined, undefined, undefined, { allowMissing: true });
   assert.ok([...offline.assets.values()].every((a) => a.missing));
   assert.deepEqual(offline.config, config);
   await saveProject(legacy, config, offline.assets);
   const saved = JSON.parse(await fs.readFile(legacy));
-  assert.equal(saved.version, 7);
+  assert.equal(saved.version, 8);
   await fs.writeFile(legacy, JSON.stringify({...saved, version: 1}));
   assert.ok(saved.assets.every((a) => a.size > 0 && a.duration > 0));
   const dup = path.join(after, '同名');

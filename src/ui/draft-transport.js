@@ -4,6 +4,7 @@
   const alignment = typeof module === 'object' && module.exports ? require('./voice-alignment.js') : window.voiceAlignment;
   const narrationTrim = typeof module === 'object' && module.exports ? require('./narration-trim.js') : window.narrationTrim;
   const musicMix = typeof module === 'object' && module.exports ? require('./music-mix.js') : window.musicMix;
+  const captionLayout = typeof module === 'object' && module.exports ? require('./caption-layout.js') : window.captionLayout;
   const waveformSource = typeof module === 'object' && module.exports ? require('./waveform.js').waveformSource : window.waveformSource;
   const { candidateVideoLanes, pictureSpan, soloLaneSequence, joinedVideoSequence, videoGroupLeaders, usesPlacedVideoSource, placedVideoSpeed, sampleVideoRate, shouldRetimeVideo } = typeof module === 'object' && module.exports ? require('./track-tools.js') : window;
   const controls = typeof module === 'object' && module.exports ? require('./track-controls.js') : window.trackControls;
@@ -108,17 +109,31 @@
         if (activeOnly && selected!==row && (selected>=0 || state.segments[shot]?.[row])) return [];
         const {start,end,map}=track(shot,row);
         const source=typeof entry==='string' ? entry : {cues:entry.cues.map(cue=>({...cue,original:cue}))};
-        let cues=[];
-        if (map && state.narrationTrim?.mode==='smart') cues=narrationTrim.mapCaptions(map,source,start,2001);
-        else if (map && typeof source!=='string') {
-          const asset=shot==null ? state.whole[row]?.asset : state.segments[shot]?.[row];
-          const speed=state.voiceSpeed?.(asset,state.shots[shot],row) ?? 1;
-          for (const part of map.parts) {
-            alignment.appendLegacyCaptionCues(cues,source,start+part.outStart,part.outEnd-part.outStart,part.start,speed);
-            if (cues.length>2000) break;
+        const cues = [], asset = shot==null ? state.whole[row]?.asset : state.segments[shot]?.[row];
+        const smart = map && state.narrationTrim?.mode === 'smart';
+        const display = activeOnly && state.subtitleStyle?.layout?.mode === 'auto';
+        const pauses = display && asset ? (state.measuredNarration?.(asset,state.pauseJobs) ?? asset).narrationPauses : undefined;
+        if (map && typeof source !== 'string') {
+          for (const [index,part] of map.parts.entries()) {
+            const offset = start+part.outStart, length = part.outEnd-part.outStart;
+            const rows = smart ? narrationTrim.mapCaptions({parts:[part]},source,start,2001-cues.length) : [];
+            if (!smart) alignment.appendLegacyCaptionCues(rows,source,offset,length,part.start,
+              state.voiceSpeed?.(asset,state.shots[shot],row) ?? 1);
+            const projected = display && narrationTrim.projectedPauses(pauses,[part],start);
+            for (const cue of rows) {
+              cue.group = index;
+              if (projected?.length) cue.pauses = projected.filter(time=>time>cue.start && time<cue.end);
+              cues.push(cue);
+            }
+            if (cues.length > 2000) break;
           }
-        } else alignment.appendLegacyCaptionCues(cues,source,start,map?.duration ?? end-start);
+        } else {
+          if (smart) cues.push(...narrationTrim.mapCaptions(map,source,start,2001));
+          else alignment.appendLegacyCaptionCues(cues,source,start,map?.duration ?? end-start);
+          if (display && map && cues.length) cues[0].pauses = narrationTrim.projectedPauses(pauses,map.parts,start);
+        }
         return cues.map(cue=>({shot,row,start:cue.start/1000,end:cue.end/1000,name:cue.text,highlights:cue.highlights,
+          manual:cue.manual, words:cue.words, pauses:cue.pauses, group:cue.group,
           key:cue.original ?? 'subtitle:'+shot+'/'+row,open,remove:()=>remove(cue.original)}));
       });
     }
@@ -310,13 +325,25 @@
       }
     }
     const style=s.subtitleStyle ?? {};
+    const shotEnds = starts.map((start,i)=>Math.round((start+widths[i])*1000));
+    function captionPages(cues, key) {
+      if (!controls.allows(s.trackControls,key,'visual')) return;
+      const pages = style.layout?.mode === 'auto'
+        ? captionLayout.layoutCues(captionLayout.groupByShot(cues,shotEnds),{layout:style.layout,style,ratio:s.ratio,end:Math.floor(total*1000)})
+        : cues;
+      for (const cue of pages) addText(cue.text,cue.start/1000,cue.end/1000,style,key,cue.highlights);
+    }
     function pictureCaptions(clip,at,span,begin,speed) {
       if(style.enabled===false || !clip.videoSubtitles) return;
-      for(const cue of clip.videoSubtitles.cues) {
-        const start=at+Math.max(0,(cue.start/1000-begin)/speed);
-        const end=at+Math.min(span,(cue.end/1000-begin)/speed);
-        addText(cue.text,start,end,style,'local-subtitles',cue.highlights);
+      const project = ms => (at + (ms/1000-begin)/speed) * 1000;
+      const cues = [];
+      for (const cue of clip.videoSubtitles.cues) {
+        const start = Math.round(Math.max(at*1000,project(cue.start)));
+        const end = Math.round(Math.min((at+span)*1000,project(cue.end)));
+        if (end <= start) continue;
+        cues.push({...cue,start,end,words:narrationTrim.mapCaptionWords(cue.words,project,start,end)});
       }
+      captionPages(cues,'local-subtitles');
     }
     const textGroups=pack.textGroups ?? [];
     const firstTextGroup=textGroups.find(row=>row.some(items=>items?.length));
@@ -447,6 +474,7 @@
     layers(pack.composites.find((items)=>items.length),0,total);
     if(pack.textMode==='whole') layers(textGroups.find(row=>row[0]?.length)?.[0],0,total);
     if(style.enabled!==false) {
+      const groups = new Map();
       for(const caption of speech.captions(true)) {
         const ownerActive=caption.shot==null
           ? controls.wholeRowParticipates(s.trackControls,caption.row,Boolean(s.whole[caption.row]?.asset),true)
@@ -454,9 +482,13 @@
         if(!ownerActive) continue;
         const chosen=caption.shot==null ? wholeRow : voiceRows[caption.shot] ?? -1;
         if(chosen!==caption.row && (chosen>=0 || s.segments[caption.shot]?.[caption.row])) continue;
-        addText(caption.name,caption.start,caption.end,style,'caption'+caption.row,caption.highlights);
+        const group = (caption.shot ?? 'whole') + '/' + caption.row;
+        if (!groups.has(group)) groups.set(group, {row:caption.row,cues:[]});
+        groups.get(group).cues.push({text:caption.name,start:Math.round(caption.start*1000),end:Math.round(caption.end*1000),
+          manual:caption.manual,highlights:caption.highlights,words:caption.words,pauses:caption.pauses,group:caption.group});
       }
-      for(const cue of s.timelineCaptions ?? []) addText(cue.text,cue.start/1000,cue.end/1000,style,'pasted-captions',cue.highlights);
+      for (const {row,cues} of groups.values()) captionPages(cues,'caption'+row);
+      captionPages(s.timelineCaptions ?? [],'pasted-captions');
     }
     if (s.narrationTrim?.mode==='smart' && s.priority==='picture' && (whole?.asset || voiceRows.some(i=>i>=0))) trimmedShotEnd=total;
     if (trimmedShotEnd) {
@@ -652,8 +684,7 @@
         if(entry.text) {
           live.add(entry);
           if(!textNodes.has(entry)) {
-            const node=window.draftTextPreview(entry,overlay);
-            overlay.append(node);textNodes.set(entry,node);
+            textNodes.set(entry,window.mountDraftText(entry,overlay));
           }
           continue;
         }

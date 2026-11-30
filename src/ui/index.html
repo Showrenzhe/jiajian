@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width,initial-scale=1">
-  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; media-src sd-workbench://asset; img-src 'self' sd-workbench://asset; base-uri 'none'; form-action 'none'">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; font-src 'self'; media-src sd-workbench://asset; img-src 'self' sd-workbench://asset; base-uri 'none'; form-action 'none'">
   <title>佳剪</title>
   <script src="./glass-effect.js"></script>
   <script src="./appearance.js"></script>
@@ -54,6 +54,7 @@
   <script src="./batch-variations.js" defer></script>
   <script src="./draft-music.js" defer></script>
   <script src="./voice-alignment.js" defer></script>
+  <script src="./caption-layout.js" defer></script>
   <script src="./draft-transport.js" defer></script>
   <script src="./audio-tools.js" defer></script>
   <script src="./subprojects.js" defer></script>
@@ -730,6 +731,12 @@
                   <input id="caption-preset-name" maxlength="36" aria-label="新预设名称" placeholder="预设名称">
                   <button type="button" class="secondary" id="caption-confirm-preset">保存</button>
                   <button type="button" class="quiet" id="caption-cancel-preset">取消</button>
+                </div>
+                <div class="caption-section-head" id="caption-layout-heading"><h4 data-caption-label="title"></h4></div>
+                <div class="caption-fields" role="group" aria-labelledby="caption-layout-heading">
+                  <label class="caption-field"><span data-caption-label="mode"></span><select id="caption-layout-mode"><option value="auto" data-caption-label="auto"></option><option value="legacy" data-caption-label="legacy"></option></select></label>
+                  <label class="caption-field" id="caption-columns-field"><span data-caption-label="columns"></span><select id="caption-layout-columns"></select></label>
+                  <label class="p-switch" id="caption-safe-field"><span data-caption-label="safeArea"></span><input type="checkbox" id="caption-layout-safe" role="switch" checked><span aria-hidden="true"></span></label>
                 </div>
                 <div class="caption-section-head"><h4>文字样式</h4></div>
                 <div class="caption-fields">

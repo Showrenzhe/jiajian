@@ -67,7 +67,9 @@ function mergeFillers(pauses,cues,duration) {
 function retimeCaptions(cues,removed) {
   if (!cues?.length) return undefined;
   const map=(ms)=>Math.max(0,ms-Math.round(removed.reduce((sum,{start,end})=>sum+Math.max(0,Math.min(ms/1000,end)-start),0)*1000));
-  return cues.map((cue)=>({...cue,start:map(cue.start),end:map(cue.end)})).filter((cue)=>cue.end>cue.start);
+  const retime = cue => ({...cue,start:map(cue.start),end:map(cue.end)});
+  return cues.map(cue => ({...retime(cue), ...(cue.words && {words:cue.words.map(retime).filter(w=>w.end>w.start)})}))
+    .filter(cue=>cue.end>cue.start);
 }
 function retained(duration, removals) {
   if (!Array.isArray(removals) || !removals.length || removals.length > 2000) throw new Error('请选择 1 至 2000 处需要移除的停顿。');
