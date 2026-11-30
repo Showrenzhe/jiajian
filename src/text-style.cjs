@@ -42,4 +42,10 @@ function fontFamily(id) {
   return Object.hasOwn(fonts, id) ? fonts[id][1] : null;
 }
 
-module.exports = { normalizeTextStyle, textAppearance, fontFamily };
+function systemFontFile(id) {
+  if (process.platform === 'win32' && Object.hasOwn(fonts,id)) {
+    return path.join(process.env.SystemRoot || 'C:\\Windows','Fonts',fonts[id][0]);
+  }
+}
+
+module.exports = { normalizeTextStyle, textAppearance, fontFamily, systemFontFile };
