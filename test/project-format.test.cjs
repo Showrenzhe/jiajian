@@ -37,6 +37,7 @@ function editingConfig(overrides = {}) {
   return {
     shots: [[]], ratio: '9:16', resolution: 1080, fps: 24, fit: 'fill', keepAudio: false,
     unordered: true, useOriginal: true, useMirrors: true, musicIds: [], musicVolume: 47, count: 1,
+    subtitleStyle: {size:18,textColor:'#ffffff',outlineColor:'#000000',position:'bottom',layout:{mode:'auto',columns:0,safeArea:true}},
     narrationTrim: smartDefaults, musicMix: musicMix.smartDefaults, batchRandom,
     ...overrides,
   };
@@ -655,7 +656,7 @@ test('v1 and v2 keep saved speeds across active and overridden shots and back up
     projects:[{id:'child', name:'子工程', shots:[{index:0, clips:[oldClips[3]]}]}]};
   for (const [oldVersion, extension] of [[1, 'sdworkbench'], [2, 'jiajian']]) {
     const file = path.join(root, 'old.' + extension);
-    const backup = path.join(root, 'old.pre-v7.' + extension);
+    const backup = path.join(root, 'old.pre-v8.' + extension);
     const bytes = Buffer.from(JSON.stringify({format:'sdworkbench', version:oldVersion,
       config:editingConfig({shots, subprojects}), assets:[source]}, null, 2) + '\r\n');
     await fs.writeFile(file, bytes);
@@ -677,7 +678,7 @@ test('v1 and v2 keep saved speeds across active and overridden shots and back up
     assert.deepEqual(await fs.readFile(backup), bytes);
     await Promise.all([1,2].map(() => saveProject(file, opened.config, opened.assets, {overwrite:true})));
     assert.deepEqual(await fs.readFile(backup), bytes);
-    assert.equal(JSON.parse(await fs.readFile(file)).version, 7);
+    assert.equal(JSON.parse(await fs.readFile(file)).version, 8);
     assert.deepEqual((await loadProject(file, undefined, async () => source)).config, opened.config);
     assertLegacyBackup((await loadProject(backup, undefined, async () => source)).config, opened.config);
     assert.deepEqual((await fs.readdir(root)).filter(item => item.endsWith('.' + extension)).sort(),
@@ -695,7 +696,7 @@ test('v1–v6 projects and cold drafts retain previous settings and persist thei
     const legacy = {format:'sdworkbench', version, config:editingConfig({timelineMarkers:originalMarkers, narrationTrim:version >= 5 ? trim : 'private old extension', musicMix:version === 6 ? music : 'private old extension',batchRandom:'private old extension'}), assets:[]};
     for (const extension of ['jiajian','sdworkbench']) {
       const stem = path.join(root, 'v' + version);
-      const file = stem + '.' + extension, preV7 = stem + '.pre-v7.' + extension;
+      const file = stem + '.' + extension, preV8 = stem + '.pre-v8.' + extension;
       const preV4 = stem + '.pre-v4.' + extension, preV3 = stem + '.pre-v3.' + extension;
       const oldBytes = Buffer.from(JSON.stringify(legacy, null, 2) + '\r\n');
       await fs.writeFile(file,oldBytes);
@@ -705,14 +706,17 @@ test('v1–v6 projects and cold drafts retain previous settings and persist thei
       await fs.writeFile(preV5,'earlier T18 backup');
       const preV6 = stem + '.pre-v6.' + extension;
       await fs.writeFile(preV6,'earlier T19 backup');
+      const preV7 = stem + '.pre-v7.' + extension;
+      await fs.writeFile(preV7,'earlier T20 backup');
       const {config} = await loadProject(file);
       assert.match(config.batchRandom.seed,/^[0-9a-f]{32}$/);
       assert.deepEqual(config.batchRandom,{...batchRandom,seed:config.batchRandom.seed});
       assert.deepEqual(config.timelineMarkers,originalMarkers);
       assert.deepEqual(config.narrationTrim,trim);
       assert.deepEqual(config.musicMix,music);
+      assert.deepEqual(config.subtitleStyle.layout, {mode:'legacy',columns:0,safeArea:false});
       assert.deepEqual(await fs.readFile(file),oldBytes);
-      await assert.rejects(fs.stat(preV7),{code:'ENOENT'});
+      await assert.rejects(fs.stat(preV8),{code:'ENOENT'});
       await saveProject(file,{...config, timelineMarkers:markers},catalog,{overwrite:true});
       assert.deepEqual((await loadProject(file)).config.timelineMarkers,markers);
       await saveProject(file,{...config, fps:60, timelineMarkers:markers},catalog,{overwrite:true});
@@ -723,12 +727,13 @@ test('v1–v6 projects and cold drafts retain previous settings and persist thei
       assert.deepEqual(reopened.musicMix,music);
       await saveProject(file,{...reopened,timelineMarkers:[]},catalog,{overwrite:true});
       assert.deepEqual((await loadProject(file)).config.timelineMarkers,[]);
-      assert.deepEqual(await fs.readFile(preV7),oldBytes);
+      assert.deepEqual(await fs.readFile(preV8),oldBytes);
       assert.equal(await fs.readFile(preV3,'utf8'),'earlier T13 backup');
       assert.equal(await fs.readFile(preV4,'utf8'),'earlier T17 backup');
       assert.equal(await fs.readFile(preV5,'utf8'),'earlier T18 backup');
       assert.equal(await fs.readFile(preV6,'utf8'),'earlier T19 backup');
-      assert.equal(JSON.parse(await fs.readFile(file)).version,7);
+      assert.equal(await fs.readFile(preV7,'utf8'),'earlier T20 backup');
+      assert.equal(JSON.parse(await fs.readFile(file)).version,8);
     }
     const directory = path.join(root, 'drafts-v' + version);
     const {id} = await createDraftStore(directory).create({name:'旧草稿',config:editingConfig()},catalog);
@@ -741,6 +746,7 @@ test('v1–v6 projects and cold drafts retain previous settings and persist thei
     assert.deepEqual(opened.config.timelineMarkers,originalMarkers);
     assert.deepEqual(opened.config.narrationTrim,trim);
     assert.deepEqual(opened.config.musicMix,music);
+    assert.deepEqual(opened.config.subtitleStyle.layout, {mode:'legacy',columns:0,safeArea:false});
     assert.deepEqual(await fs.readFile(file),bytes);
     await store.save({id,expectedRevision:opened.revision,config:{...opened.config,timelineMarkers:markers}},catalog);
     const reopened = await createDraftStore(directory).open(id);
@@ -748,7 +754,70 @@ test('v1–v6 projects and cold drafts retain previous settings and persist thei
     assert.deepEqual(reopened.config.timelineMarkers,markers);
     assert.deepEqual(reopened.config.narrationTrim,trim);
     assert.deepEqual(reopened.config.musicMix,music);
-    assert.deepEqual(await fs.readFile(path.join(directory,id+'.pre-v7.sdworkbench')),bytes);
+    assert.deepEqual(await fs.readFile(path.join(directory,id+'.pre-v8.sdworkbench')),bytes);
+  }
+});
+
+test('v8 round-trips per-project caption layout, manual cues and unchanged v7 originals in files and cold drafts', async t => {
+  const root = await testDirectory(t), directory = path.join(root, 'drafts'), catalog = new Map();
+  const subtitles = {name:'原字幕.srt', cues:[{start:20, end:7900, text:'原来的第一行\n原来的第二行',
+    highlights:[{word:'第一行',color:'#ffeedd'}]}]};
+  const originalStyle = {size:23,position:'custom',x:3,y:97,margin:4,textColor:'#fedcba',outlineColor:'#110011'};
+  const original = editingConfig({subtitleStyle:originalStyle, subtitles});
+  const project = path.join(root, '原工程.jiajian');
+  const draftId = (await createDraftStore(directory).create({name:'旧版草稿',config:original}, catalog)).id;
+  const draft = path.join(directory, draftId+'.sdworkbench');
+  await saveProject(project, original, catalog);
+  for (const file of [project, draft]) {
+    const doc = JSON.parse(await fs.readFile(file));
+    const bytes = Buffer.from(JSON.stringify({...doc, version:7, config:original}, null, 2));
+    await fs.writeFile(file, bytes);
+    const open = () => file === project ? loadProject(file) : createDraftStore(directory).open(draftId);
+    const save = async (state, style, cues) => {
+      const config = {...state.config, subtitleStyle:style, subtitles:cues};
+      if (file === project) return saveProject(file,config,catalog,{overwrite:true});
+      return createDraftStore(directory).save({id:draftId,expectedRevision:state.revision,config},catalog);
+    };
+    const old = await open();
+    assert.deepEqual(old.config.subtitleStyle, {...originalStyle, layout:{mode:'legacy',columns:0,safeArea:false}});
+    assert.deepEqual(old.config.subtitles, subtitles);
+    assert.deepEqual(await fs.readFile(file),bytes);
+    const autoStyle = {...originalStyle,layout:{mode:'auto',columns:22,safeArea:false}};
+    await save(old,autoStyle,subtitles);
+    const auto = await open();
+    assert.deepEqual(auto.config.subtitleStyle, autoStyle);
+    assert.deepEqual(auto.config.subtitles,subtitles);
+    await save(auto, old.config.subtitleStyle, subtitles);
+    const restored = await open();
+    assert.deepEqual(restored.config, old.config);
+    const manual = {name:subtitles.name,cues:[{...subtitles.cues[0],manual:true,start:80,end:7300}]};
+    await save(restored, autoStyle, manual);
+    assert.deepEqual((await open()).config.subtitles,manual);
+    const ext = path.extname(file);
+    assert.deepEqual(await fs.readFile(file.slice(0,-ext.length)+'.pre-v8'+ext),bytes);
+    assert.equal(JSON.parse(await fs.readFile(file)).version,8);
+  }
+  // No style in the original manifest used the SRT decoder's 10-unit horizontal margins.
+  const {captionFilter} = require('../src/caption-render.cjs');
+  for (const v of [1,2,3,4,5,6,7]) {
+    const {config} = projectReferences({format:'sdworkbench',version:v,assets:[],config:editingConfig({subtitleStyle:undefined})});
+    assert.equal(config.subtitleStyle.legacyImplicitMargins,true);
+    assert.doesNotMatch(captionFilter('subtitles',config.subtitleStyle),/Margin[LR]=/);
+    const layout = {mode:'auto',columns:9,safeArea:true};
+    const copy = path.join(root,'无旧样式-v'+v+'.jiajian');
+    await saveProject(copy,{...config,subtitleStyle:{...config.subtitleStyle,layout}},catalog);
+    const automatic = (await loadProject(copy)).config;
+    const restored = {...automatic.subtitleStyle,layout:config.subtitleStyle.layout};
+    assert.doesNotMatch(captionFilter('subtitles',restored),/Margin[LR]=/);
+    assert.match(captionFilter('subtitles',{...restored,margin:21}),/MarginL=21,MarginR=21/);
+  }
+  const plain = path.join(root,'新工程.jiajian');
+  await saveProject(plain,editingConfig({subtitleStyle:undefined}),catalog);
+  const bytes = await fs.readFile(plain);
+  assert.deepEqual((await loadProject(plain)).config.subtitleStyle.layout, {mode:'auto',columns:0,safeArea:true});
+  for (const layout of [null,{mode:'foreign'},{columns:7},{columns:33},{safeArea:1}]) {
+    await assert.rejects(saveProject(plain,editingConfig({subtitleStyle:{layout}}),catalog,{overwrite:true}),/排版/);
+    assert.deepEqual(await fs.readFile(plain),bytes);
   }
 });
 
@@ -879,7 +948,7 @@ test('exporting a migrated project with an editor marker preserves the project b
   assert.equal(failures.length,0);
   assert.equal(results.length,1);
   assert.deepEqual(await fs.readFile(file),bytes);
-  await assert.rejects(fs.stat(path.join(root,'original.pre-v7.jiajian')),{code:'ENOENT'});
+  await assert.rejects(fs.stat(path.join(root,'original.pre-v8.jiajian')),{code:'ENOENT'});
 });
 
 test('v6 preserves all six clip decisions, locked 1x and resolved automatic speed in projects and cold drafts', async t => {
@@ -942,7 +1011,7 @@ test('old matched narration, implicit speed and fitted placement keep their hist
 test('upgrading a cold draft aborts on a backup conflict and permits only one save of the same revision', async t => {
   const directory = await testDirectory(t), config = editingConfig(), catalog = new Map();
   const {id} = await createDraftStore(directory).create({name:'旧草稿',config},catalog);
-  const file = path.join(directory,id + '.sdworkbench'), backup = path.join(directory,id + '.pre-v7.sdworkbench');
+  const file = path.join(directory,id + '.sdworkbench'), backup = path.join(directory,id + '.pre-v8.sdworkbench');
   const document = JSON.parse(await fs.readFile(file));
   const old = Buffer.from(JSON.stringify({...document,version:1}));
   await fs.writeFile(file,old);
@@ -959,7 +1028,7 @@ test('upgrading a cold draft aborts on a backup conflict and permits only one sa
   assert.equal(results.filter(result => result.status === 'fulfilled').length,1);
   assert.match(results.find(result => result.status === 'rejected').reason.message,/草稿已更新/);
   assert.deepEqual(await fs.readFile(backup),old);
-  assert.equal(JSON.parse(await fs.readFile(file)).version,7);
+  assert.equal(JSON.parse(await fs.readFile(file)).version,8);
   const cold = createDraftStore(directory);
   assert.deepEqual((await cold.list()).map(item => item.id),[id]);
   assert.equal((await cold.open(id)).revision,opened.revision + 1);
@@ -969,7 +1038,7 @@ test('on a volume without hard links, a complete backup survives a failed upgrad
   const directory = await testDirectory(t), config = editingConfig(), catalog = new Map();
   const {id} = await createDraftStore(directory).create({name:'旧草稿',config},catalog);
   const file = path.join(directory,id + '.sdworkbench');
-  const backup = path.join(file + '.pre-v7',path.basename(file));
+  const backup = path.join(file + '.pre-v8',path.basename(file));
   const document = JSON.parse(await fs.readFile(file));
   const original = Buffer.from(JSON.stringify({...document,version:1},null,2) + '\r\n');
   await fs.writeFile(file,original);
@@ -988,7 +1057,7 @@ test('on a volume without hard links, a complete backup survives a failed upgrad
   assert.deepEqual(await fs.readFile(backup),original);
   const saved = await cold.save(request,catalog);
   assert.equal(saved.revision,opened.revision + 1);
-  assert.equal(JSON.parse(await fs.readFile(file)).version,7);
+  assert.equal(JSON.parse(await fs.readFile(file)).version,8);
   assert.deepEqual((await createDraftStore(directory).list()).map(row => row.id),[id]);
   await cold.remove({id,expectedRevision:saved.revision});
   assert.deepEqual(await createDraftStore(directory).list(),[]);

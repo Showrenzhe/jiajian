@@ -4,6 +4,13 @@
   if (typeof window !== 'undefined') window.editorMessages = messages;
   if (typeof module === 'object' && module.exports) module.exports = messages;
 })(Object.freeze({
+  captionLayout: {
+    invalidSettings:'字幕排版设置无效。', invalidCue:'字幕编辑标记或词时间无效。',
+    title:'字幕排版',mode:'排版方式',auto:'自动排版',legacy:'沿用原排版',columns:'每行字宽',safeArea:'烧录安全区（四边 10%）',
+    byRatio:width=>'随画幅（'+width+' 字宽）',
+    dense:'字幕过密，请缩短文字或延长显示时间。',
+    wide:'字幕超出可用宽度，请调整字号或手动换行。',
+  },
   batchRandom: {
     noProjects:'上次参与的子工程目前没有可生成的组合，请重新选择子工程。',
     invalidSettings:'批次随机设置无效。', invalidPreference:'候选的批量使用偏好无效。',

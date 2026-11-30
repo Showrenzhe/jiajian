@@ -184,14 +184,35 @@
     };
   }
 
+  function projectedPauses(pauses, parts, offset) {
+    if (!pauses?.length) return [];
+    const projected = [];
+    for (const part of parts) {
+      const rate = (part.outEnd-part.outStart)/(part.end-part.start);
+      for (const pause of pauses) {
+        const midpoint = (pause.start+pause.end)/2;
+        if (midpoint > part.start && midpoint < part.end) {
+          projected.push(Math.round((offset+part.outStart+(midpoint-part.start)*rate)*1000));
+        }
+      }
+    }
+    return projected;
+  }
+
+  function mapCaptionWords(words, project, start, end) {
+    return words?.map(word=>({...word, start:Math.max(start, Math.round(project(word.start))),
+      end:Math.min(end, Math.round(project(word.end)))})).filter(word=>word.end>word.start);
+  }
+
   function mapCaptions(map, caption, offset = 0, rowLimit = Infinity) {
     if (!caption || !map.parts.length || rowLimit <= 0) return [];
     const result = [];
     const origin = samples(offset);
-    function append(cue, start, end) {
+    function append(cue, start, end, project) {
       const from = Math.ceil((origin + samples(start)) / 48),
         until = Math.floor((origin + samples(end)) / 48);
-      if (until > from) result.push({ ...cue, start: from, end: until });
+      if (until > from) result.push({ ...cue, start: from, end: until,
+        ...(cue.words && {words: mapCaptionWords(cue.words,project,from,until)}) });
     }
     if (typeof caption === 'string') append({ text: caption }, 0, map.duration);
     else
@@ -201,14 +222,15 @@
           const start = Math.max(part.start, cue.start / 1000),
             end = Math.min(part.end, cue.end / 1000);
           if (end > start)
-            append(cue, part.outStart + (start - part.start) * scale, part.outStart + (end - part.start) * scale);
+            append(cue, part.outStart + (start - part.start) * scale, part.outStart + (end - part.start) * scale,
+              ms => (offset + part.outStart)*1000 + (ms - part.start*1000)*scale);
           if (result.length >= rowLimit) return result;
         }
       }
     return result;
   }
 
-  const api = { smartDefaults, legacyDefaults, normalizeSettings, buildMap, mapCaptions };
+  const api = { smartDefaults, legacyDefaults, normalizeSettings, buildMap, mapCaptions, mapCaptionWords, projectedPauses };
   if (typeof module === 'object' && module.exports) module.exports = api;
   else window.narrationTrim = api;
 })();

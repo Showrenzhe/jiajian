@@ -34,14 +34,15 @@
   };
 
   // Timed text in the draft player uses the same typefaces and stroke treatment as the inspector.
-  window.draftTextPreview = (entry, frame) => {
+  window.mountDraftText = (entry, frame) => {
     const style=entry.appearance, layer=style.kind==='text';
     const custom=layer || style.position==='custom';
     const align=custom?'center':style.align ?? 'center', position=style.position ?? 'bottom';
     const node=el('div');
     node.className='draft-text-overlay';
     const height=frame.clientHeight || 288;
-    const unit=layer ? height/1080 : height/288;
+    const automatic = !layer && style.layout?.mode === 'auto';
+    const unit=automatic ? Math.min(frame.clientWidth,height)/384 : layer ? height/1080 : height/288;
     window.previewTextAppearance(node,layer?style.textStyle:style,layer?style.color ?? '#ffffff':style.textColor ?? '#ffffff',unit);
     const margin=(style.margin ?? 16)/288*100;
     const x=custom ? (layer?(style.x ?? .5)*100:style.x ?? 50) : align==='left'?margin:align==='right'?100-margin:50;
@@ -52,11 +53,27 @@
       transform:'translate('+dx+'%, '+dy+'%) rotate('+(style.rotation ?? 0)+'deg)',
       opacity:String(style.opacity ?? 1),
       fontSize:(layer?(style.fontSize ?? 48)*(style.scale ?? 1)/10.8:(style.size ?? 18)/2.88)+'cqh'});
+    if (automatic) {
+      // Container units follow a resized player. Percentages in translate refer to the text block.
+      const edge = (style.margin ?? 16)/3.84+'cqmin';
+      const anchorX = custom ? (style.x ?? 50)+'cqw' : align==='left' ? edge : align==='right' ? '100cqw - '+edge : '50cqw';
+      const anchorY = custom ? (style.y ?? 85)+'cqh' : position==='top' ? edge : position==='bottom' ? '100cqh - '+edge : '50cqh';
+      const stroke = (style.outlineWidth ?? 2)/3.84+'cqmin';
+      const place = (anchor,shift,axis) => {
+        const value = 'calc('+anchor+' + '+shift+'%)';
+        return style.layout.safeArea ? 'clamp(calc(10cq'+axis+' + '+stroke+'), '+value+', calc(90cq'+axis+' - 100% - '+stroke+'))' : value;
+      };
+      const [,family] = fonts[style.font] ?? fonts.yahei;
+      Object.assign(node.style,{left:'0',top:'0',fontFamily:'"'+family+'","Jiajian Caption Fallback",sans-serif',
+        textAlign:style.align ?? 'center',fontSize:'calc('+((style.size ?? 18)/3.84)+'cqmin * var(--caption-fit, 1))',
+        webkitTextStrokeWidth:'calc('+stroke+' * var(--caption-fit, 1))', transform:'translate('+place(anchorX,dx,'w')+', '+place(anchorY,dy,'h')+')',
+        maxWidth:'none',whiteSpace:'pre',overflowWrap:'normal'});
+    }
     if(!layer) {
       if(style.bold) node.style.fontWeight='700';
       if(style.italic) node.style.fontStyle='italic';
       if(style.underline) node.style.textDecoration='underline';
-      node.style.letterSpacing=((style.spacing ?? 0)*unit)+'px';
+      node.style.letterSpacing=automatic ? 'calc('+((style.spacing ?? 0)/3.84)+'cqmin * var(--caption-fit, 1))' : ((style.spacing ?? 0)*unit)+'px';
     }
     let offset=0;
     const marks=(entry.highlights ?? []).filter(mark=>mark.word);
@@ -70,6 +87,19 @@
       if(!picked) break;
       const word=el('b',picked.word);word.style.color=picked.color;node.append(word);
       offset=at+picked.word.length;
+    }
+    frame.append(node);
+    if (automatic && style.layout.safeArea) {
+      function fit() {
+        if (!node.isConnected || !frame.clientWidth) return;
+        const size = Math.min(frame.clientWidth,frame.clientHeight)/384;
+        const stroke = 2*(style.outlineWidth ?? 2)*size;
+        const scale = Math.min(1, (frame.clientWidth*.8-stroke)/Math.max(1,node.offsetWidth),
+          (frame.clientHeight*.8-stroke)/Math.max(1,node.offsetHeight));
+        if (scale < 1) node.style.setProperty('--caption-fit',String(scale*.98));
+      }
+      fit();
+      if (document.fonts.status === 'loading') document.fonts.ready.then(fit);
     }
     return node;
   };

@@ -46,9 +46,10 @@ function captionLines(words, source) {
     } else if (cue && /[a-z0-9]$/i.test(cue.text) && /^[a-z0-9]/i.test(word)) text = ' ' + word;
     const start = Math.round(token.start * 1000);
     if (!cue || start - cue.end > 500 || end - cue.start > 4500 || cue.text.trim().length >= 28) {
-      cue = { start, end: start + 1, text: '' };
+      cue = { start, end: start + 1, text: '', words: [] };
       cues.push(cue);
     }
+    if (end > start) cue.words.push({text:word, start, end});
     cue.text += text;
     cue.end = Math.max(cue.end, end);
     if (/[。！？.!?][”’"）)]*\s*$/u.test(cue.text)) cue = undefined;

@@ -54,6 +54,12 @@ test('validates inline track data and bounds both cue count and serialized UTF-8
   assert.equal(normalizeSubtitles(undefined), null);
   assert.equal(formatSubtitles(null), '');
   assert.throws(() => normalizeSubtitles({ ...track, cues: [{ ...cue, end: 0.1 }] }), /起止时间无效/);
+  const timed={...cue,manual:true,words:[{text:'字',start:10,end:90}]};
+  assert.deepEqual(normalizeSubtitles({...track,cues:[timed]}).cues,[timed]);
+  for (const bad of [{manual:'yes'},{words:[{text:'字',start:-1,end:90}]},
+    {words:[{text:'字',start:10,end:101}]},{words:[{text:'甲',start:12,end:20},{text:'乙',start:10,end:22}]}]) {
+    assert.throws(()=>normalizeSubtitles({...track,cues:[{...cue,...bad}]}),/字幕编辑标记或词时间/);
+  }
   assert.throws(() => normalizeSubtitles({ ...track, cues: [{ ...cue, text: '字\n\n内容' }] }), /含有空行/);
   assert.throws(() => normalizeSubtitles({ ...track, cues: Array(2001).fill(cue) }), /2000/);
   assert.throws(() => formatSubtitles({ ...track, cues: [{ ...cue, text: '字'.repeat(100_000) }] }), /256 KiB/);

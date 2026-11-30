@@ -2,10 +2,22 @@
 
 window.mountCaptionInspector = ({ api, sourceCue, player, still }) => {
   const get = (id) => document.getElementById(id);
+  const layout = window.captionLayout, messages = window.editorMessages.captionLayout;
+  const mode = get('caption-layout-mode'), columns = get('caption-layout-columns'), safe = get('caption-layout-safe');
+  for (const label of document.querySelectorAll('[data-caption-label]')) label.textContent = messages[label.dataset.captionLabel];
+  columns.add(new Option('', '0'));
+  for (let count = 8; count <= 32; count++) columns.add(new Option(String(count), String(count)));
+  function setLayout(value) {
+    const settings = layout.normalizeLayout(value);
+    mode.value = settings.mode;
+    columns.value = String(settings.columns);
+    safe.checked = settings.safeArea;
+  }
+  mode.addEventListener('input', () => setLayout(mode.value === 'auto' ? layout.autoDefaults : layout.legacyDefaults));
   const fields = { size:'size', font:'font', textColor:'color', outlineColor:'outline', position:'position',
     bold:'bold', italic:'italic', underline:'underline', outlineWidth:'outline-width', spacing:'spacing', margin:'margin', x:'x', y:'y', enabled:'enabled' };
   const defaults = {size:18,font:'yahei',textColor:'#ffffff',outlineColor:'#000000',position:'bottom',align:'center',
-    bold:false,italic:false,underline:false,outlineWidth:2,spacing:0,margin:16,x:50,y:85,enabled:true};
+    bold:false,italic:false,underline:false,outlineWidth:2,spacing:0,margin:16,x:50,y:85,enabled:true,layout:layout.autoDefaults};
   const looks = [
     ['经典白字',{}],
     ['醒目黄字',{textColor:'#ffe25a',bold:true,outlineWidth:3}],
@@ -37,7 +49,7 @@ window.mountCaptionInspector = ({ api, sourceCue, player, still }) => {
   const zoom = get('caption-zoom-dialog'), largeCanvas = get('caption-zoom-canvas');
   let drag;
   let schedule, loading = false, lastKey = '', queuedKey = '', bitmap;
-  let previous = {...defaults}, preferredPreset;
+  let previous = {...defaults}, preferredPreset, legacyImplicitMargins = false;
   let saved = [];
   try {
     const data = JSON.parse(localStorage.getItem(storageKey) || '[]');
@@ -51,10 +63,14 @@ window.mountCaptionInspector = ({ api, sourceCue, player, still }) => {
       else if (node.type === 'number') result[key] = node.value !== '' && node.validity.valid ? node.valueAsNumber : previous[key];
       else result[key] = node.value;
     }
+    if (legacyImplicitMargins) result.legacyImplicitMargins = true;
+    result.layout = {mode:mode.value, columns:Number(columns.value), safeArea:safe.checked};
     previous = result;
     return result;
   }
   function set(style) {
+    if (Object.hasOwn(style,'margin') || Object.hasOwn(style,'legacyImplicitMargins')) legacyImplicitMargins = style.legacyImplicitMargins === true;
+    if (style.layout) setLayout(style.layout);
     const align = alignments.find(input => input.value === style.align);
     if (align) align.checked = true;
     for (const [key,value] of Object.entries(style)) {
@@ -109,7 +125,8 @@ window.mountCaptionInspector = ({ api, sourceCue, player, still }) => {
     if (panel.hidden || !pane.open) return null;
     const sample = sourceCue();
     const cue = text.value.trim() ? {text:text.value.trim()} : sample || {text:'在这里预览字幕样式'};
-    return {style:{...read(), ...drag?.position},ratio:get('ratio').value,cue:{text:cue.text.slice(0,320),highlights:cue.highlights}};
+    return {style:{...read(), ...drag?.position}, ratio:get('ratio').value,
+      cue:{...cue, text:cue.text.slice(0,320)}};
   }
   async function render() {
     const data = request();
@@ -135,10 +152,13 @@ window.mountCaptionInspector = ({ api, sourceCue, player, still }) => {
   }
   function refresh() {
     const style = read();
+    columns.options[0].text = messages.byRatio({'9:16':14,'1:1':15,'16:9':16}[get('ratio').value]);
+    get('caption-columns-field').hidden = get('caption-safe-field').hidden = style.layout.mode === 'legacy';
     sizeSlider.value = style.size;
     get('caption-x-field').hidden = get('caption-y-field').hidden = style.position !== 'custom';
     get('caption-align').disabled = get('caption-margin').disabled = style.position === 'custom';
-    const matches = button => button && Object.entries(button.captionStyle).every(([key,value]) => style[key] === value);
+    const matches = button => button && Object.entries(button.captionStyle).every(([key,value]) =>
+      key === 'layout' ? ['mode','columns','safeArea'].every(field => style.layout[field] === value?.[field]) : style[key] === value);
     // A personal preset includes size and placement. Built-ins only specify the type treatment.
     const selected = matches(preferredPreset) ? preferredPreset :
       [...grids[1].children].find(matches) ?? [...grids[0].children].find(matches);
@@ -313,6 +333,7 @@ window.mountCaptionInspector = ({ api, sourceCue, player, still }) => {
   });
   pane.addEventListener('toggle',() => { lastKey = ''; refresh(); });
   new MutationObserver(refresh).observe(panel,{attributes:true,attributeFilter:['hidden']});
+  get('caption-margin').addEventListener('input',() => {legacyImplicitMargins = false;});
   panel.addEventListener('input',refresh);
   panel.addEventListener('change',refresh);
   get('ratio').addEventListener('change',refresh); get('fit').addEventListener('change',refresh);

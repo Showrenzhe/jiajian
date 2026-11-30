@@ -258,7 +258,7 @@ const captionInspector = window.mountCaptionInspector({
     const voice = segmented
       ? shots.flatMap((shot)=>segmentNarrations.get(shot) ?? []).map((asset)=>narrationCaptions.get(asset?.id)).find(Boolean)
       : subtitles || narrationCaptions.get(narration?.id) || extraWholeTracks.map((row)=>row.subtitles || narrationCaptions.get(row.narration?.id)).find(Boolean);
-    const source = selected?.videoSubtitles || voice || shots.flat().find((clip)=>clip.videoSubtitles)?.videoSubtitles;
+    const source = selected?.videoSubtitles || voice || shots.flat().find((clip)=>clip.videoSubtitles)?.videoSubtitles || {cues:timelineCaptions};
     return typeof source === 'string' ? {text:source} : source?.cues?.[0];
   },
 });
@@ -3696,16 +3696,21 @@ function openNarrationReview(asset, scriptText, hasSrt = false, shotName, speed=
   dialog.showModal();
 }
 
+function manualNarrationCaption(id, text) {
+  const asset = editAssets.get(id) ?? reviewNarration;
+  return {name:'口播字幕', cues:[{start:0, end:Math.max(1, Math.round(asset.duration * 1000)), text, manual:true}]};
+}
+
 function applyNarrationCaption() {
   if (!reviewNarration) return;
-  if (narrationCaptions.get(reviewNarration.id)?.cues && $('#narration-review-caption').value === reviewCaptionText) {
+  if (narrationCaptions.has(reviewNarration.id) && $('#narration-review-caption').value === reviewCaptionText) {
     $('#narration-review').close();
     return;
   }
   const text = $('#narration-review-caption').value.toWellFormed().replace(/\r\n?/g, '\n')
     .replace(/[\x00-\x08\x0B-\x1F\x7F-\x9F]/g, '').replace(/\n(?:[ \t]*\n)+/g, '\n').trim();
   if (text.length > 500) return;
-  if (text) narrationCaptions.set(reviewNarration.id, text);
+  if (text) narrationCaptions.set(reviewNarration.id, manualNarrationCaption(reviewNarration.id, text));
   else narrationCaptions.delete(reviewNarration.id);
   for (const element of narrationTrackLane.querySelectorAll(`[data-caption-asset="${CSS.escape(reviewNarration.id)}"]`)) {
     showSegmentCaption(element, reviewNarration.id);
@@ -4179,9 +4184,11 @@ function createPreviewRow(entry) {
       narrationLabel.textContent = `口播：${entry.narration}`;
       narrationLabel.hidden = false;
     }
-    if (entry.subtitles) {
+    if (entry.subtitles || entry.captionWarnings?.length) {
       const subtitleLabel = row.querySelector('.batch-subtitles');
-      subtitleLabel.textContent = `字幕：${entry.subtitles}`;
+      subtitleLabel.textContent = [entry.subtitles && `字幕：${entry.subtitles}`,
+        ...(entry.captionWarnings ?? []).map(code => window.editorMessages.captionLayout[code])].filter(Boolean).join(' · ');
+      subtitleLabel.title = subtitleLabel.textContent;
       subtitleLabel.hidden = false;
     }
     const button = row.querySelector('.preview-composition');
@@ -5687,7 +5694,7 @@ function timelineState() {
   }
   if(segmented) segments.forEach((tracks,i)=>tracks.forEach((asset,j)=>collectCaptionTrack(asset,null,j,i)));
   else whole.forEach((track,j)=>collectCaptionTrack(track.asset,track.subtitles,j,null));
-  return {shots, segments, whole, autoSpeedRange:window.videoSpeedControls.range, timelineMarkers, timelineCaptions, music, maxCandidates, musicAt:shots.indexOf(musicStartFrom), segmented, captionTracks, subtitleStyle:captionInspector.read(),
+  return {shots, segments, whole, ratio:$('#ratio').value, autoSpeedRange:window.videoSpeedControls.range, timelineMarkers, timelineCaptions, music, maxCandidates, musicAt:shots.indexOf(musicStartFrom), segmented, captionTracks, subtitleStyle:captionInspector.read(),
     narrationTrim:narrationTrimSettings, measuredNarration, musicMix:musicMixSettings, musicMeasurement, musicPcm,
     voiceCaption:(asset,shot,row)=>(shot==null ? whole[row]?.subtitles : null) ?? narrationCaptions.get(asset?.id),
     segmentNarrationSelection:$('#segment-narration-selection').value,
@@ -5889,6 +5896,14 @@ function remapCutItems(items, edit, toOriginal, limit) {
       if (result.length >= limit) throw Error('裁剪后的字幕或包装条目超过工程容量。');
       const {start,end,skipped} = interval;
       const next = {...item,start,end};
+      if (item.words) {
+        next.words = item.words.flatMap(word => {
+          const clock = transferCutInterval(word.start/1000, word.end/1000, span, toOriginal);
+          if (!clock) return [];
+          const from = Math.round(clock.start*1000), until = Math.round(clock.end*1000);
+          return until > from ? [{...word,start:from,end:until}] : [];
+        }).sort((a,b)=>a.start-b.start);
+      }
       if (skipped && (item.kind === 'pip' || item.kind === 'sound')) next.mediaOffset = (item.mediaOffset ?? 0) + skipped*(item.speed ?? 1);
       result.push(next);
     }
@@ -6358,7 +6373,7 @@ function bringScriptTextGroups() {
 }
 const editorTextTools=window.mountEditorTextTools({
   busy:()=>Boolean(operation),editingScript:()=>mode==='script',getConfig:()=>mode==='script' ? {script:scriptWorkspace.getModel()} : montageConfig(),
-  currentShotIndex:()=>shots.indexOf(trackShot()),
+  currentShotIndex:()=>shots.indexOf(trackShot()), manualNarrationCaption,
   apply:(config)=>{if(mode==='script') scriptWorkspace.restore(config.script);else {restoreProject({name:projectName,config},{retainHistory:true});updateControls();}},
   importGroups:bringScriptTextGroups,
 });

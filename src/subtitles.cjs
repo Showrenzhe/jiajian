@@ -2,6 +2,7 @@
 
 const fs = require('node:fs/promises');
 const path = require('node:path');
+const { captionLayout } = require('./ui/messages-zh-cn.js');
 
 const maxBytes = 256 * 1024;
 const maxCues = 2000;
@@ -42,6 +43,24 @@ function normalizeSubtitles(value) {
       throw new Error('第 ' + (index + 1) + ' 条字幕缺少文本或含有空行。');
     }
     const normalized = { start, end, text: cleaned };
+    if (cue.manual !== undefined) {
+      if (typeof cue.manual !== 'boolean') throw new Error(captionLayout.invalidCue);
+      if (cue.manual) normalized.manual = true;
+    }
+    if (cue.words !== undefined) {
+      if (!Array.isArray(cue.words) || cue.words.length > 4096) throw new Error(sizeError);
+      let last = start;
+      normalized.words = cue.words.map(word => {
+        if (!word || typeof word.text !== 'string' || !word.text.trim() || word.text.length > 1024 ||
+            !Number.isInteger(word.start) || !Number.isInteger(word.end) || word.start < start ||
+            word.start < last || word.end <= word.start || word.end > end) {
+          throw new Error(captionLayout.invalidCue);
+        }
+        last = word.start;
+        bytes += Buffer.byteLength(word.text) + 16;
+        return { text: word.text.toWellFormed(), start: word.start, end: word.end };
+      });
+    }
     if (cue.highlights?.length) {
       if (!Array.isArray(cue.highlights) || cue.highlights.length>64) throw new Error('每句最多支持 64 个重点词。');
       normalized.highlights=cue.highlights.map(({word,color})=>{

@@ -23,11 +23,12 @@ const { candidateVideoLanes, normalizeVideoGaps, normalizeTimelineMarkers, place
 const {projectSpeedFormat, timelineMarkerErrors, batchRandom:batchRandomMessages} = require('./ui/messages-zh-cn.js');
 const { normalizeSettings: normalizeNarrationTrim, smartDefaults, legacyDefaults } = require('./ui/narration-trim.js');
 
+const captionLayout = require('./ui/caption-layout.js');
 const musicMix = require('./ui/music-mix.js');
 const batchVariations = require('./ui/batch-variations.js');
 
 const format = 'sdworkbench';
-const version = 7;
+const version = 8;
 /** @typedef {{start:number,end:number,reverse?:boolean,mirror?:boolean,rotation?:number,crop?:{x:number,y:number,width:number,height:number}}} EditRange */
 /** @typedef {{id:string,ranges:EditRange[]}} EditRecipe */
 /** @typedef {Map<string, Record<string, any>>} AssetCatalog */
@@ -39,7 +40,15 @@ const migrations = new Map([
   [4, project => ({ ...project, version: 5, config: {...project.config, narrationTrim: legacyDefaults} })],
   [5, project => ({ ...project, version: 6, config: {...project.config, musicMix: musicMix.legacyDefaults} })],
   [6, project => ({ ...project, version: 7, config: {...project.config, batchRandom: batchVariations.newSettings()} })],
+  [7, project => ({ ...project, version: 8, config: {...project.config,
+    subtitleStyle: legacySubtitleStyle(project.config.subtitleStyle)} })],
 ]);
+function legacySubtitleStyle(style) {
+  if (style === undefined) return {layout:captionLayout.legacyDefaults};
+  if (!style || typeof style !== 'object' || Array.isArray(style)) throw Error('字幕样式无效。');
+  const {legacyImplicitMargins:_unused,...original} = style;
+  return {...original, layout:captionLayout.legacyDefaults};
+}
 function supportedProject(project) {
   return project?.format === format && (project.version === version || migrations.has(project.version));
 }
@@ -48,6 +57,8 @@ function migrateProject(project) {
   let current=project;
   while (migrations.has(current.version)) current=migrations.get(current.version)(current);
   if (current.version!==version) throw Error('不支持此工程文件格式或版本。');
+  // The original no-style SRT path inherited libass's horizontal margins.
+  if (project.version < 8 && project.config?.subtitleStyle === undefined) current.config.subtitleStyle.legacyImplicitMargins = true;
   return current;
 }
 const maxBytes = 1024 * 1024;
@@ -305,7 +316,10 @@ function cleanConfig(config, migrateOldSpeed = false, legacyBatchFields = migrat
   }
   if (config.timelineCaptions !== undefined) projectConfig.timelineCaptions = normalizeSubtitles(config.timelineCaptions);
   if (config.subtitles !== undefined) projectConfig.subtitles = normalizeSubtitles(config.subtitles);
-  if (config.subtitleStyle !== undefined) projectConfig.subtitleStyle = normalizeSubtitleStyle(config.subtitleStyle);
+  // Older versions did not define layout. Ignore that extension even during the v2 speed migration.
+  const style = migrateOldSpeed ? legacySubtitleStyle(config.subtitleStyle) : config.subtitleStyle;
+  projectConfig.subtitleStyle = normalizeSubtitleStyle(style);
+  if (!projectConfig.subtitleStyle.layout) projectConfig.subtitleStyle.layout = captionLayout.autoDefaults;
   if (config.narrationVolume !== undefined) {
     if (!Number.isFinite(config.narrationVolume) || config.narrationVolume < 0 || config.narrationVolume > 100) {
       throw new Error('工程中的口播音量无效。');

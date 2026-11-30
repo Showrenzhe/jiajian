@@ -207,6 +207,7 @@ function createPreviewBatch(config, catalog, plans = planMontage(config, catalog
       music: plan.music?.name ?? null,
       narration: plan.narration?.name ?? null,
       subtitles: plan.subtitles?.name ?? null,
+      ...(plan.captionWarnings && {captionWarnings:plan.captionWarnings}),
       wholeTrack: plan.wholeTrack,
       ...(plan.composite !== undefined && { composite: plan.composite + 1 }),
       ...(plan.layers?.length && { layerCount: plan.layers.length }),

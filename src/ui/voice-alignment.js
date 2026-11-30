@@ -2,6 +2,7 @@
 
 (() => {
   const {usesPlacedVideoSource,applyVideoSpeedDecision,videoSpeedDecision} = typeof module === 'object' && module.exports ? require('./track-tools.js') : window;
+  const {mapCaptionWords} = typeof module === 'object' && module.exports ? require('./narration-trim.js') : window.narrationTrim;
   const maxCandidates = 100;
   const minClipSeconds = 0.1;
   const minEdgeSilence = 0.12;
@@ -87,7 +88,10 @@
     for (const cue of caption.cues) {
       const shiftedStart = Math.max(start, Math.round(offset * 1000 + (cue.start - sourceStart)/speed));
       const shiftedEnd = Math.min(Math.round(offset * 1000 + (cue.end - sourceStart)/speed), stop);
-      if (shiftedEnd > shiftedStart) cues.push({ ...cue,start: shiftedStart, end: shiftedEnd });
+      if (shiftedEnd > shiftedStart) {
+        const words = mapCaptionWords(cue.words,ms=>offset*1000+(ms-sourceStart)/speed,shiftedStart,shiftedEnd);
+        cues.push({ ...cue,start: shiftedStart, end: shiftedEnd, ...(words && {words}) });
+      }
     }
   }
 

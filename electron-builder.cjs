@@ -3,6 +3,7 @@
 const fs = require('node:fs/promises');
 const path = require('node:path');
 const { execFileSync } = require('node:child_process');
+const { createHash } = require('node:crypto');
 const { releaseConfig } = require('./src/update-feed.cjs');
 
 const ffmpegDirectory = 'tools/ffmpeg-8.0-full_build';
@@ -21,6 +22,16 @@ module.exports = {
     // electron-builder can skip absent extraResources and still produce an installer.
     for (const file of ffmpegFiles) {
       await fs.access(path.join(packager.projectDir, ffmpegDirectory, file));
+    }
+  },
+  afterPack: async ({ appOutDir }) => {
+    const fonts = path.join(appOutDir, 'resources', 'vendor', 'fonts');
+    for (const [file, digest] of [
+      ['families/NotoSansCJKsc-Regular.otf', '2c76254f6fc379fddfce0a7e84fb5385bb135d3e399294f6eeb6680d0365b74b'],
+      ['OFL.txt', '6a73f9541c2de74158c0e7cf6b0a58ef774f5a780bf191f2d7ec9cc53efe2bf2'],
+    ]) {
+      const contents = await fs.readFile(path.join(fonts, file));
+      if (createHash('sha256').update(contents).digest('hex') !== digest) throw Error('字幕字体资源校验失败 ' + file);
     }
   },
   win: { target: ['nsis'], icon: 'src/ui/assets/jiajian-logo.ico' },

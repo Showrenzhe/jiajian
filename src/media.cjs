@@ -7,7 +7,9 @@ const fs = require('node:fs/promises');
 const path = require('node:path');
 const { createInterface } = require('node:readline');
 const { promisify } = require('node:util');
-const { formatSubtitles, normalizeSubtitles, parseSubtitles } = require('./subtitles.cjs');
+const { normalizeSubtitles, parseSubtitles } = require('./subtitles.cjs');
+const { layoutCues, normalizeLayout, groupByShot } = require('./ui/caption-layout.js');
+const { captionFilename, captionFilter, writeCaptionTrack } = require('./caption-render.cjs');
 const { normalizeShotSettings, normalizePictureRanges, normalizeSegmentVoiceCuts, sliceSource } = require('./shot-timing.cjs');
 const { candidateVideoLanes, pictureSpan, emptyVideoCells, usesPlacedVideoSource, soloLaneSequence, joinedVideoSequence, videoGroupLeaders, normalizeVideoGaps, placedVideoSpeed, minVideoSpeed } = require('./ui/track-tools.js');
 const trackControls = require('./ui/track-controls.js');
@@ -36,8 +38,7 @@ const ffprobe = mediaTool('ffprobe');
 const execFileAsync = promisify(execFile);
 /** @typedef {Awaited<ReturnType<typeof inspectAsset>>} InspectedAsset */
 /** @typedef {{signal?: AbortSignal}} MediaReadOptions */
-/** @typedef {{size?: number, textColor?: string, outlineColor?: string, position?: string, font?: string, align?: string, enabled?: boolean, bold?: boolean, italic?: boolean, underline?: boolean, outlineWidth?: number, spacing?: number, margin?: number, x?: number, y?: number}} SubtitleStyle */
-const subtitleFileName = 'subtitles.srt';
+/** @typedef {{size?: number, textColor?: string, outlineColor?: string, position?: string, font?: string, align?: string, enabled?: boolean, bold?: boolean, italic?: boolean, underline?: boolean, outlineWidth?: number, spacing?: number, margin?: number, legacyImplicitMargins?: boolean, x?: number, y?: number, layout?: {mode?:string,columns?:number,safeArea?:boolean}}} SubtitleStyle */
 // libass force_style sets the alignment flags directly, with horizontal center = 2.
 const subtitleAlignments = { bottom: 2, middle: 8 | 2, top: 4 | 2, custom: 8 | 2 };
 const videoExtensions = ['mp4', 'mov', 'mkv', 'avi', 'webm', 'm4v', 'ts', 'mpeg', 'mpg', 'mts', 'm2ts'];
@@ -420,6 +421,7 @@ function normalizeSubtitleStyle(value = {}) {
   if (typeof position !== 'string' || !Object.hasOwn(subtitleAlignments, position)) throw new Error('字幕位置无效。');
   /** @type {SubtitleStyle} */
   const style = { size, textColor: textColor.toLowerCase(), outlineColor: outlineColor.toLowerCase(), position };
+  if (value.layout !== undefined) style.layout = normalizeLayout(value.layout);
   if (value.font !== undefined) {
     if (typeof value.font !== 'string' || !fontFamily(value.font)) throw new Error('请选择有效字幕字体。');
     style.font = value.font;
@@ -428,7 +430,7 @@ function normalizeSubtitleStyle(value = {}) {
     if (!['left','center','right'].includes(value.align)) throw new Error('字幕水平位置无效。');
     style.align = value.align;
   }
-  for (const key of ['enabled','bold','italic','underline']) {
+  for (const key of ['enabled','bold','italic','underline','legacyImplicitMargins']) {
     if (value[key] === undefined) continue;
     if (typeof value[key] !== 'boolean') throw new Error('字幕样式开关无效。');
     style[key] = value[key];
@@ -541,8 +543,40 @@ function segmentSpeechDuration(clip) {
   return Math.max(0, Math.min(clip.narrationDuration ?? voiceLength(clip), available));
 }
 
-function generatedSubtitleTrack({ segmented, clips, narration, caption, duration, narrationSpeed, voiceStart = 0, narrationMap }) {
+function generatedSubtitleTrack({ segmented, clips, narration, caption, duration, narrationSpeed, voiceStart = 0, narrationMap, display, measuredPauses }) {
   const cues = [];
+  let group = 0;
+  function add(rows,parts,offset,asset) {
+    const projected = display && narrationTrim.projectedPauses(measuredPauses?.get(asset) ?? asset?.narrationPauses,parts,offset);
+    for (const cue of rows) {
+      if (display) {
+        cue.group = group;
+        if (projected?.length) cue.pauses = projected.filter(ms=>ms>cue.start && ms<cue.end);
+      }
+      cues.push(cue);
+    }
+    group++;
+  }
+  function addRange(track,offset,length,source,speed,asset) {
+    const rows=[];
+    appendLegacyCaptionCues(rows,track,offset,length,source,speed);
+    add(rows,[{start:source,end:source+length*speed,outStart:0,outEnd:length}],offset,asset);
+  }
+  function addMap(map,track,offset,asset) {
+    if (typeof track === 'string') {
+      const [cue] = narrationTrim.mapCaptions(map,track,offset);
+      if (cue && display) {
+        cue.pauses = narrationTrim.projectedPauses(measuredPauses?.get(asset) ?? asset?.narrationPauses,map.parts,offset);
+      }
+      if (cue) { if (display) cue.group = group++; cues.push(cue); }
+      return;
+    }
+    for (const part of map.parts) {
+      const rows=narrationTrim.mapCaptions({parts:[part]},track,offset,2001-cues.length);
+      add(rows,[part],offset,asset);
+      if (cues.length>2000) break;
+    }
+  }
   if (segmented) {
     let position = 0;
     for (const clip of clips) {
@@ -551,25 +585,27 @@ function generatedSubtitleTrack({ segmented, clips, narration, caption, duration
       const length = clip.caption ? Math.max(0, Math.min(segmentSpeechDuration(clip), duration - speechAt)) : 0;
       // Allow the subtitle validator to report overflow without materializing
       // every repetition of an overlapping cue in reordered source ranges.
-      if (clip.narrationMap) cues.push(...narrationTrim.mapCaptions(clip.narrationMap,clip.caption,speechAt,2001-cues.length));
+      if (clip.narrationMap) addMap(clip.narrationMap,clip.caption,speechAt,clip.narration);
       else if (clip.caption && clip.narrationRanges && typeof clip.caption !== 'string') {
         const retained = sliceSource(clip.narrationRanges, (clip.narrationStart ?? 0)*speed, length*speed);
         let time = speechAt;
         for (const range of retained) {
-          appendLegacyCaptionCues(cues, clip.caption, time, (range.end - range.start)/speed, range.start, speed);
+          addRange(clip.caption, time, (range.end - range.start)/speed, range.start, speed,clip.narration);
           time += (range.end - range.start)/speed;
         }
-      } else if (clip.caption) appendLegacyCaptionCues(cues, clip.caption, speechAt, length, (clip.narrationStart ?? 0)*speed, speed);
+      } else if (clip.caption) addRange(clip.caption, speechAt, length, (clip.narrationStart ?? 0)*speed, speed,clip.narration);
       position += clip.timelineDuration ?? clip.outputDuration;
     }
   } else if (narrationMap) {
-    cues.push(...narrationTrim.mapCaptions(narrationMap,caption,voiceStart));
+    addMap(narrationMap,caption,voiceStart,narration);
   } else {
     const available = duration - voiceStart;
     const length = narration ? Math.min(narration.duration/narrationSpeed, available) : available;
-    appendLegacyCaptionCues(cues, caption, voiceStart, length, 0, narration ? narrationSpeed : 1);
+    addRange(caption, voiceStart, length, 0, narration ? narrationSpeed : 1,narration);
   }
-  return cues.length ? normalizeSubtitles({ name: caption?.name ?? '口播字幕', cues }) : null;
+  if (!cues.length) return null;
+  const track = normalizeSubtitles({name:caption?.name ?? '口播字幕',cues});
+  return display ? {...track,cues:display(cues)} : track;
 }
 
 function visualPool(shot, selected) {
@@ -778,7 +814,8 @@ function planMontage(config, catalog, random = undefined, batchLimit = maxMontag
       if (clip.videoSubtitles && subtitleStyle?.enabled !== false && visible('local-subtitles')) {
         const cues=normalizeSubtitles(clip.videoSubtitles).cues;
         const captions=cues.filter((c)=>c.end/1000>start && c.start/1000<end).map((c)=>({
-          kind:'text',sourceCaption:true,text:c.text,highlights:c.highlights,start:Math.max(0,c.start/1000-start),end:Math.min(end,c.end/1000)-start,
+          kind:'text',sourceCaption:true,text:c.text,highlights:c.highlights,manual:c.manual,
+          sourceWords:c.words,sourceCueStart:Math.max(start*1000,c.start),start:Math.max(0,c.start/1000-start),end:Math.min(end,c.end/1000)-start,
           color:subtitleStyle?.textColor ?? '#ffffff',fontSize:(subtitleStyle?.size ?? 18)*2,
           x:.5,y:({top:.14,middle:.5,bottom:.86,custom:(subtitleStyle?.y ?? 85)/100})[subtitleStyle?.position ?? 'bottom'],scale:1,
         }));
@@ -1027,11 +1064,21 @@ function planMontage(config, catalog, random = undefined, batchLimit = maxMontag
     const narrationMap = smartTrim && narration ? narrationTrim.buildMap({asset:narration,speed:narrationSpeed,
       available:audioDuration-voiceStart,caption:subtitles ?? caption,pauses:measuredPauses?.get(narration),settings:trimSettings,picture:!voicePriority}) : undefined;
     const scheduled = chooseLooks(scheduleLayers({ pack, selection, catalog, clips, duration, wholeIndex: wholeTrackIndex, narration,voiceStart,narrationSpeed,narrationMap }),catalog,lookRandom,effectUseCounts);
+    const captionWarnings = new Set();
+    let elapsed = 0;
+    const shotEnds = clips.map(clip=>Math.round((elapsed+=clip.timelineDuration ?? clip.outputDuration)*1000));
+    const display = subtitleStyle?.layout?.mode === 'auto' ? cues=>{
+      const grouped = groupByShot(cues,shotEnds);
+      return layoutCues(grouped,{ratio:config.ratio,layout:subtitleStyle.layout,style:subtitleStyle,onWarning:code=>captionWarnings.add(code)})
+        .map(({start,end,text,manual,highlights})=>({start,end,text,...(manual && {manual}),...(highlights?.length && {highlights})}));
+    } : undefined;
     let voiceSubtitles=subtitleStyle?.enabled === false || (!segmented && !visible('caption'+wholeTrackIndex)) ? null :
-      generatedSubtitleTrack({segmented,clips,narration,caption:subtitles ?? caption,duration:audioDuration,narrationSpeed,voiceStart,narrationMap});
+      generatedSubtitleTrack({segmented,clips,narration,caption:subtitles ?? caption,duration:audioDuration,narrationSpeed,voiceStart,narrationMap,display,measuredPauses});
     if (timelineCaptions && subtitleStyle?.enabled !== false && visible('pasted-captions')) {
       const end=Math.round(duration*1000);
-      const pasted=timelineCaptions.cues.filter(cue=>cue.start<end).map(cue=>({...cue,end:Math.min(cue.end,end)}));
+      const clipped=timelineCaptions.cues.filter(cue=>cue.start<end).map(cue=>({...cue,end:Math.min(cue.end,end),
+        ...(cue.words && {words:narrationTrim.mapCaptionWords(cue.words,ms=>ms,cue.start,end)})}));
+      const pasted=display ? display(clipped) : clipped;
       if(pasted.length) voiceSubtitles={name:voiceSubtitles?.name ?? timelineCaptions.name,
         cues:[...(voiceSubtitles?.cues ?? []),...pasted].sort((a,b)=>a.start-b.start)};
     }
@@ -1044,7 +1091,14 @@ function planMontage(config, catalog, random = undefined, batchLimit = maxMontag
       if (!show) return play && layer.volume>0 && layer.asset?.audioIndex!=null ? [{...layer,kind:'sound'}] : [];
       return [play ? layer : {...layer,volume:0}];
     });
-    const videoCues=scheduled.filter((layer)=>layer.sourceCaption).map((l)=>({start:Math.round(l.start*1000),end:Math.round(l.end*1000),text:l.text,...(l.highlights && {highlights:l.highlights})})).filter((c)=>c.end>c.start);
+    const mappedVideo=scheduled.filter(layer=>layer.sourceCaption).map(layer=>{
+      const start=Math.round(layer.start*1000),end=Math.round(layer.end*1000);
+      const project=ms=>start+(ms-layer.sourceCueStart-layer.mediaStart*1000)/layer.tempo;
+      return {start,end,text:layer.text,...(display && {group:layer.captionGroup}),...(layer.manual && {manual:true}),
+        ...(layer.sourceWords && {words:narrationTrim.mapCaptionWords(layer.sourceWords,project,start,end)}),
+        ...(layer.highlights && {highlights:layer.highlights})};
+    }).filter(cue=>cue.end>cue.start);
+    const videoCues=display ? display(mappedVideo) : mappedVideo;
     const cover = selectCover(coverSettings,catalog,duration,config.fps,random);
     const musicIndex=musicRows[indices.at(-1)];
     const voiceId=wholeTrackIndex?config.extraWholeTracks?.[wholeTrackIndex-1]?.narrationId:config.narrationId;
@@ -1059,6 +1113,7 @@ function planMontage(config, catalog, random = undefined, batchLimit = maxMontag
       ...(speedChallenges.length && {speedChallenges}),
       narration, narrationVolume:!segmented && !audible('whole'+wholeTrackIndex) ? 0 : (segmented?undefined:gain('whole',voiceId,null,wholeTrackIndex))??narrationVolume, narrationMode, priority, visualDuration: sourceVisualDuration,
       ...(videoCues.length && {videoSubtitles:{name:'视频字幕',cues:videoCues}}),
+      ...(captionWarnings.size && {captionWarnings:[...captionWarnings]}),
       subtitles: voiceSubtitles,...(voiceStart && {voiceStart}),...(narrationMap && {narrationMap}),
       ...(subtitleStyle && { subtitleStyle }),
       ...(wholeTracks.length > 1 && wholeTrackIndex!==undefined && { wholeTrack: wholeTrackIndex + 1 }),
@@ -1151,41 +1206,28 @@ function sceneFades(plan) {
   });
 }
 
-function assColor(color) {
-  const [, red, green, blue] = color.match(/^#(..)(..)(..)$/);
-  return `&H00${blue}${green}${red}`;
-}
-
-function subtitleRenderStyle(style) {
-  const family = style?.font ? fontFamily(style.font) : process.platform === 'win32' ? 'Microsoft YaHei' : null;
-  const margin = style?.margin ?? 16;
-  const font = family ? `FontName=${family},` : '';
-  const base = `${font}FontSize=${style?.size ?? 18},Outline=${style?.outlineWidth ?? 2},Shadow=0,MarginV=${margin}`;
-  if (!style) return base;
-  const align = subtitleAlignments[style.position] + ({left:-1,center:0,right:1}[style.align ?? 'center']);
-  return [base, `Alignment=${align}`, `PrimaryColour=${assColor(style.textColor)}`, `OutlineColour=${assColor(style.outlineColor)}`,
-    `MarginL=${margin}`, `MarginR=${margin}`, `Spacing=${style.spacing ?? 0}`,
-    `Bold=${style.bold ? -1 : 0}`, `Italic=${style.italic ? -1 : 0}`, `Underline=${style.underline ? -1 : 0}`].join(',');
-}
-
 async function previewSubtitleStyle({ style, ratio, cue }) {
   if (!Object.hasOwn(dimensions, ratio)) throw new Error('字幕预览画幅无效。');
   const normalized = normalizeSubtitleStyle(style);
   if (typeof cue?.text !== 'string' || cue.text.length > 320) throw new Error('字幕预览最多支持 320 个字。');
-  const track = { name:'样式预览', cues:[{text:cue.text, highlights:cue.highlights, start:0, end:1000}] };
-  const data = formatSubtitles(track, normalized);
+  const track = normalizeSubtitles({name:'样式预览',cues:[{...cue,start:cue.start ?? 0,end:cue.end ?? 3000}]});
+  const size = dimensions[ratio][720];
+  if (normalized.layout?.mode === 'auto') {
+    const [first] = layoutCues(track.cues,{ratio,style:normalized,layout:normalized.layout});
+    track.cues=[{...first,start:0,end:1000}];
+  } else track.cues=[{...track.cues[0],start:0,end:1000,words:undefined}];
   const tmp = await fs.mkdtemp(path.join(require('node:os').tmpdir(),'jiajian-subtitle-style-'));
   try {
-    await fs.writeFile(path.join(tmp, subtitleFileName), data);
-    const [width,height] = dimensions[ratio][720];
-    const filter = `subtitles=filename=${subtitleFileName}:charenc=UTF-8:alpha=1:force_style='${subtitleRenderStyle(normalized)}'`;
+    await writeCaptionTrack({track,style:normalized,size,fps:1,directory:tmp,stem:'subtitles',run:runTool,ffmpeg});
+    const [width,height] = size;
+    const filter = captionFilter('subtitles',normalized,true);
     const {stdout} = await execFileAsync(ffmpeg, ['-hide_banner','-loglevel','error','-nostdin','-f','lavfi','-i',
       `color=c=black@0:s=${width}x${height}:r=1:d=1,format=rgba`, '-vf', filter,
       '-filter_threads','1','-frames:v','1','-c:v','png','-threads','1','-f','image2pipe','pipe:1'],
     {cwd:tmp,windowsHide:true,encoding:'buffer',timeout:12000,maxBuffer:2*1024*1024});
     return stdout;
   } finally {
-    await fs.rm(path.join(tmp, subtitleFileName), {force:true});
+    await fs.rm(path.join(tmp, captionFilename('subtitles',normalized)), {force:true});
     await fs.rmdir(tmp);
   }
 }
@@ -1445,12 +1487,11 @@ function montageArgs(plan, { intermediate = false } = {}) {
       { mediaInput, stillInput, audioTempo, pictureInput, overlayFormat }));
   }
   if (plan.videoSubtitles) {
-    filters.push(`${videoOutput}subtitles=filename=video-captions.srt:charenc=UTF-8:force_style='${subtitleRenderStyle(plan.subtitleStyle)}'[sourceCaptioned]`);
+    filters.push(`${videoOutput}${captionFilter('video-captions',plan.subtitleStyle)}[sourceCaptioned]`);
     videoOutput='[sourceCaptioned]';
   }
   if (plan.subtitles) {
-    const style = subtitleRenderStyle(plan.subtitleStyle);
-    filters.push(`${videoOutput}subtitles=filename=${subtitleFileName}:charenc=UTF-8:force_style='${style}'[captioned]`);
+    filters.push(`${videoOutput}${captionFilter('subtitles',plan.subtitleStyle)}[captioned]`);
     videoOutput = '[captioned]';
   }
   const musicDelay = Math.round(musicStart * 48000);
@@ -1609,15 +1650,14 @@ async function exportOne(plan, directory, stem, { signal, onProgress }) {
   const extension = plan.kind === 'montage' ? 'mp4' : 'mp3';
   const temporaryDirectory = await fs.mkdtemp(path.join(directory, '.sd-export-'));
   const temp = path.join(temporaryDirectory, `render.${extension}`);
-  const captions = plan.subtitles ? path.join(temporaryDirectory, subtitleFileName) : null;
-  const temporaryFiles = captions ? [temp, captions] : [temp];
+  const temporaryFiles = [temp];
   try {
     if (plan.kind === 'montage') plan = {...plan, colorOutput: await colorOutput(planAssets(plan), plan.hdrMode)};
-    if (captions) await fs.writeFile(captions, formatSubtitles(plan.subtitles,plan.subtitleStyle), { encoding: 'utf8', flag: 'wx' });
-    if (plan.videoSubtitles) {
-      const file=path.join(temporaryDirectory,'video-captions.srt');
-      temporaryFiles.push(file);
-      await fs.writeFile(file,formatSubtitles(plan.videoSubtitles,plan.subtitleStyle),{encoding:'utf8',flag:'wx'});
+    for (const [stem,track] of [['subtitles',plan.subtitles],['video-captions',plan.videoSubtitles]]) {
+      if (!track) continue;
+      temporaryFiles.push(path.join(temporaryDirectory,captionFilename(stem,plan.subtitleStyle)));
+      await writeCaptionTrack({track,style:plan.subtitleStyle,size:plan.size,fps:plan.fps,directory:temporaryDirectory,
+        stem,run:runTool,ffmpeg,signal});
     }
     await writeLayerTexts(plan.layers, temporaryDirectory, temporaryFiles);
     const contentPlan = plan.cover ? {...plan,cover:null,duration:plan.contentDuration} : plan;
@@ -1636,7 +1676,7 @@ async function exportOne(plan, directory, stem, { signal, onProgress }) {
     return {path:await publish(final.file,directory,stem,extension),
       ...('normalizationNotice' in final && {normalizationNotice:final.normalizationNotice})};
   } catch (error) {
-    if (captions && error?.message?.includes("No such filter: 'subtitles'")) {
+    if ((plan.subtitles || plan.videoSubtitles) && error?.message?.includes("No such filter: 'subtitles'")) {
       throw new Error('当前 FFmpeg 不支持字幕渲染，请使用包含 libass 的 FFmpeg。', { cause: error });
     }
     throw error;
