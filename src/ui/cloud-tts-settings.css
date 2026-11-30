@@ -31,6 +31,19 @@
 #update-dialog progress { width: 100%; }
 #update-manage-installation { margin-inline-end: auto; }
 #update-notes { padding-top: 6px; white-space: pre-wrap; overflow-wrap: anywhere; }
+#export-settings-dialog[open] { display: grid; grid-template-rows: auto minmax(0, 1fr) auto; }
+#export-settings-dialog h3, #export-settings-dialog p { margin: 0; }
+#export-preferences { display: grid; gap: 14px; margin: 0; padding: 0; min-width: 0; border: 0; }
+#export-output-format { font-size: 13px; color: var(--secondary-ink); }
+.export-concurrency, #export-queue-list li { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.export-concurrency input { width: 72px; }
+#export-queue-list { display: grid; gap: 8px; padding: 0; margin: 8px 0 0; list-style: none; }
+#export-queue-list time { display: block; color: var(--secondary-ink); font-size: 12px; }
+#export-recovery { border-top: 1px solid var(--hairline); padding-top: 14px; }
+#export-settings-dialog progress { width: 100%; }
+#export-resume-results:empty { display: none; }
+#export-settings-dialog .cloud-settings-actions { flex-wrap: wrap; }
+#export-settings-close { margin-inline-end: auto; }
 #update-error { color: var(--dialog-alert); }
 
 #cut-shortcuts-dialog[open] {

@@ -2,6 +2,12 @@
 
 const { contextBridge, ipcRenderer, webUtils } = require('electron');
 
+/** @typedef {'project'|'portrait1080'|'landscape1080'|'landscape4k'|'square1080'} ExportPreset */
+/** @typedef {'libx264'|'h264_nvenc'|'h264_qsv'|'h264_amf'} ExportEncoder */
+/** @typedef {{preset:ExportPreset, encoder:ExportEncoder}} ExportOptions */
+/** @typedef {ExportOptions & {concurrency:number, sidecar:boolean}} ExportSettings */
+/** @typedef {{id:string, count:number, completed:number, remaining:number, createdAt:number}} ExportQueueSummary */
+
 async function invoke(channel, value) {
   const response = await ipcRenderer.invoke(channel, value);
   if (!response.ok) throw new Error(response.error);
@@ -107,7 +113,15 @@ contextBridge.exposeInMainWorld('workbench', {
   splitSubs2srs: (value) => invoke('workbench:split-subs2srs', value),
   preparePreview: (config, scope) => invoke('workbench:prepare-preview', scope === undefined ? config : { config, scope }),
   renderPreview: (value) => invoke('workbench:render-preview', value),
-  export: (mode, config, selection) => invoke('workbench:export', { mode, config, selection }),
+  /** @param {string} mode @param {object} config @param {object|null} selection @param {ExportOptions} [exportOptions] */
+  export: (mode, config, selection, exportOptions) => invoke('workbench:export', { mode, config, selection, exportOptions }),
+  /** @returns {Promise<{batches:ExportQueueSummary[], unreadable:number}>} */
+  getExportQueue: () => invoke('workbench:get-export-queue'),
+  resumeExportQueue: ({ id }) => invoke('workbench:resume-export-queue', { id }),
+  /** @returns {Promise<ExportSettings>} */
+  getExportSettings: () => invoke('workbench:get-export-settings'),
+  /** @param {ExportSettings} settings @returns {Promise<ExportSettings>} */
+  saveExportSettings: settings => invoke('workbench:save-export-settings', settings),
   saveProject: (config) => invoke('workbench:save-project', config),
   quickSaveProject: (token, config) => invoke('workbench:quick-save-project', { token, config }),
   openProject: (id) => invoke('workbench:open-project', id),

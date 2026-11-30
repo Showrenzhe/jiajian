@@ -109,6 +109,7 @@
   register({id:'panel-layout-toggle',title:messages.layoutEdit.start});
   register({id:'panel-layout-reset'});
   register({id:'software-update-entry',group:'settings'});
+  register({id:'settings.export',group:'settings'});
   const menu = messages.timelineMenu;
   for (const [id, title] of Object.entries({
     'track-mute':menu.muteTrack, 'track-unmute':menu.unmuteTrack, 'clip-speed':menu.speed,

@@ -143,6 +143,7 @@ function packagingChoices(pack, shotCount) {
 function scheduleLayers({ pack, selection, catalog, clips, duration, wholeIndex, narration, voiceStart=0, narrationSpeed=1, narrationMap=undefined }) {
   const result = [];
   let interval = 0;
+  let clock;
   // Each owner has its own clock. Seek and tempo convert an owner's source range into final output seconds.
   function add(items, offset, span, seek = 0, tempo = 1) {
     interval++;
@@ -155,7 +156,8 @@ function scheduleLayers({ pack, selection, catalog, clips, duration, wholeIndex,
       const start = offset + (sourceStart - seek) / tempo;
       const end = Math.min(duration, offset + (sourceEnd - seek) / tempo);
       if (end <= start || !Number.isFinite(end)) continue;
-      result.push({ ...layer, start, end, ...(layer.sourceCaption && {captionGroup:interval}),
+      const fillsContent = clock?.kind==='timeline' && layer.end===null && !Number.isFinite(mediaLength);
+      result.push({ ...layer, start, end, ...(clock && {exportClock:clock}), ...(fillsContent && {fillsContent}), ...(layer.sourceCaption && {captionGroup:interval}),
         mediaStart: (sourceStart - layer.start)*speed+(layer.mediaOffset ?? 0), tempo: tempo*speed, ...(asset && { asset }) });
     }
   }
@@ -167,11 +169,12 @@ function scheduleLayers({ pack, selection, catalog, clips, duration, wholeIndex,
   }
   let pictureTime = 0;
   let speechTime = 0;
-  for (const clip of clips) {
+  for (const [index,clip] of clips.entries()) {
     let visualTime = clip.videoStart ?? pictureTime;
     const span = clip.outputDuration ?? clip.duration;
     const pictureEnd = visualTime + pictureSpan(clip,span);
-    for (const part of clip.visuals ?? [clip]) {
+    for (const [partIndex,part] of (clip.visuals ?? [clip]).entries()) {
+      clock = {index,part:partIndex,kind:'visual'};
       if (visualTime >= pictureEnd) break;
       if (part.speedOverflow || part.holdLast) {
         const span=Math.min(part.outputDuration ?? part.duration,pictureEnd-visualTime);
@@ -185,8 +188,9 @@ function scheduleLayers({ pack, selection, catalog, clips, duration, wholeIndex,
       const length = (part.outputDuration ?? part.duration) / count;
       if (part.layers?.length) {
         const tempo = part.speed ?? 1;
-        for (let index = 0; index < count; index++) {
-          const start = visualTime + index * length;
+        for (let repeat = 0; repeat < count; repeat++) {
+          clock = {index,part:partIndex,repeat,kind:'visual'};
+          const start = visualTime + repeat * length;
           if (start >= pictureEnd) break;
           const sourceSpan=clip.videoFit==='hold' ? (part.sourceDuration ?? part.duration)/tempo : Infinity;
           add(part.layers, start, Math.min(sourceSpan,length,pictureEnd-start), part.layerStart ?? 0, tempo);
@@ -195,9 +199,11 @@ function scheduleLayers({ pack, selection, catalog, clips, duration, wholeIndex,
       visualTime += count * length;
     }
     if (pack.textMode === 'segmented') {
+      clock = {index,kind:'picture'};
       const row = selection.textRows.length === 1 ? selection.textRows[0] : selection.textRows[clip.shotIndex];
       add(pack.textGroups[row]?.[clip.shotIndex], pictureTime, span);
     }
+    clock = {index,kind:'speech'};
     if (clip.narrationMap) {
       const items = pack.segmentNarration[clip.shotIndex]?.[clip.narrationRow];
       addNarrationLayers(items,speechTime+(clip.voiceOffset ?? 0),clip.narrationMap);
@@ -216,8 +222,10 @@ function scheduleLayers({ pack, selection, catalog, clips, duration, wholeIndex,
     pictureTime += span;
     speechTime += clip.timelineDuration ?? span;
   }
+  clock = voiceStart ? {kind:'whole'} : undefined;
   if (narrationMap) addNarrationLayers(pack.wholeNarration[wholeIndex],voiceStart,narrationMap);
   else if (narration) add(pack.wholeNarration[wholeIndex], voiceStart, Math.min(duration-voiceStart, narration.duration/narrationSpeed), 0, narrationSpeed);
+  clock = {kind:'timeline'};
   add(pack.composites[selection.composite], 0, duration);
   if (pack.textMode === 'whole') add(pack.textGroups[selection.textRows[0]]?.[0], 0, duration);
   add(pack.global, 0, duration);

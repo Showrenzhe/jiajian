@@ -227,12 +227,13 @@
     let duration = 0;
     let assigned = 0;
     const parts = visuals.map((visual, index) => {
-      duration += visual.duration * (visual.repeat ?? 1) / tempo;
+      const plannedPartSeconds = visual.duration * (visual.repeat ?? 1) / tempo;
+      duration += plannedPartSeconds;
       const boundary = index === visuals.length - 1 ? outputFrames : Math.min(outputFrames, Math.round(duration * fps));
       const frames = boundary - assigned;
       assigned = boundary;
       const protectedRate=visual.speedMode==='manual';
-      return { ...visual, speed: (visual.speed ?? 1) * (protectedRate ? 1 : tempo), outputFrames: frames, outputDuration: frames / fps,
+      return { ...visual, speed: (visual.speed ?? 1) * (protectedRate ? 1 : tempo), plannedPartSeconds, outputFrames: frames, outputDuration: frames / fps,
         ...(protectedRate && frames/fps>visual.duration && {holdLast:true}) };
     });
     return { ...clip, visuals: parts, outputFrames, outputDuration: outputFrames / fps };
@@ -336,7 +337,7 @@
       const boundary = index === clips.length - 1 ? outputFrames : Math.min(outputFrames, Math.round(elapsed * fps));
       const frames = boundary - assigned;
       assigned = boundary;
-      const timed=checkSpeedWindow(clip,pools[index],seconds,options);
+      const timed={...checkSpeedWindow(clip,pools[index],seconds,options),plannedSeconds:seconds};
       if (fixedSpeedPolicy(timed)) return fixedSpeedVisuals(timed,pools[index],seconds,frames,fps);
       return fitAutomaticVisuals(clip,pools[index],selections[index],tempo,frames,fps,options);
     });
@@ -353,9 +354,9 @@
       if (seconds <= 1e-9) break;
       elapsed += seconds;
       const boundary = elapsed >= target - 1e-9 ? Math.ceil(target * fps - 1e-7) : Math.round(elapsed * fps);
-      const timed=checkSpeedWindow(clip,pools[index],seconds,options);
+      const timed={...checkSpeedWindow(clip,pools[index],seconds,options),plannedSeconds:seconds};
       if (boundary > assigned) result.push(fixedSpeedPolicy(timed) ? fixedSpeedVisuals(timed,pools[index],seconds,boundary-assigned,fps)
-        : referenceVisuals(clip, seconds, boundary - assigned, fps));
+        : referenceVisuals({...clip,plannedSeconds:seconds}, seconds, boundary - assigned, fps));
       assigned = boundary;
     }
     return result;
