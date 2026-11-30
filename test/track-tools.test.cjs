@@ -31,6 +31,34 @@ test('the five organizer operations keep occupied rows and move only out-of-boun
 });
 const { splitRanges } = require('../src/ui/track-tools.js');
 
+test('millisecond placements share the exported cut frame without shifting source or sound clocks',()=>{
+  const {timing,makePlan}=require('../src/ui/draft-transport.js');
+  const {waveformSource}=require('../src/ui/waveform.js');
+  const clip=(id,at,span)=>({asset:{id,url:id,kind:'video',duration:4},start:.5,end:.5+2*span,
+    videoStart:at,videoDuration:span,videoFit:'hold',speed:2,videoLane:0});
+  const a=clip('a',0,1.733), b=clip('b',1.734,.5);
+  const state={shots:[[a],[b]],settings:[],fps:60,keepAudio:true,whole:[],music:[],segments:[],
+    muted:new Set(),priority:'picture',pack:{global:[],composites:[],wholeNarration:[]}};
+  const plan=()=>{
+    const layout=timing(state,c=>c.videoDuration,()=>null);
+    return makePlan(state,layout,()=>null,waveformSource).filter(e=>e.visual);
+  };
+  const frame=104/60, [outgoing,incoming]=plan();
+  assert.equal(outgoing.end,frame);
+  assert.equal(incoming.start,frame);
+  assert.deepEqual([outgoing.mediaEnd,incoming.mediaStart,incoming.source,incoming.rate,incoming.volume],
+    [1.733,1.734,.5,2,100]);
+  const occupied=()=>plan().some(e=>e.start<=frame && e.end>frame);
+  a.videoGaps=[{start:1.733,span:.001}];
+  assert.equal(occupied(),false,'a reserved gap remains empty');
+  delete a.videoGaps;
+  b.videoLane=1;
+  assert.equal(occupied(),false,'separate lanes retain their own windows');
+  b.videoLane=0;
+  b.videoStart+=1/60;
+  assert.equal(occupied(),false,'a one-frame gap remains empty');
+});
+
 test('legacy video gaps and filled neighbours retain their stored windows and shot clock',()=>{
   const {reservedVideoCells,videoLaneCells}=require('../src/ui/track-tools.js');
   const {timing,makePlan}=require('../src/ui/draft-transport.js');
