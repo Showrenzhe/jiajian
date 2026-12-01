@@ -29,6 +29,7 @@ const batchVariations = require('./ui/batch-variations.js');
 
 const format = 'sdworkbench';
 const version = 8;
+const unsupportedLinkCodes = new Set(['ENOTSUP', 'EOPNOTSUPP', 'ENOSYS', 'EPERM', 'EACCES', 'EINVAL', 'UNKNOWN']);
 /** @typedef {{start:number,end:number,reverse?:boolean,mirror?:boolean,rotation?:number,crop?:{x:number,y:number,width:number,height:number}}} EditRange */
 /** @typedef {{id:string,ranges:EditRange[]}} EditRecipe */
 /** @typedef {Map<string, Record<string, any>>} AssetCatalog */
@@ -499,18 +500,37 @@ async function saveProject(file, config, catalog, { overwrite = false } = {}) {
     }
     // Linking a complete sibling file publishes it without replacing a concurrent save.
     if (overwrite === true) await replaceProjectFile(temp, file);
-    else await fs.link(temp, file);
-  } catch (error) {
-    if (error.code === 'EEXIST') {
-      throw Object.assign(new Error('该工程文件已存在。请选择其他名称，或确认覆盖。'), { code: 'EEXIST' });
+    else {
+      try { await fs.link(temp, file); }
+      catch (error) {
+        // Some volumes reject links before reporting an existing save-as destination.
+        const linkUnavailable = unsupportedLinkCodes.has(error.code);
+        if (error.code === 'EEXIST' || (linkUnavailable && await fs.lstat(file).then(info => info.isFile(), () => false))) {
+          throw Object.assign(new Error(projectSpeedFormat.fileExists), {code:'EEXIST'});
+        }
+        throw error;
+      }
     }
-    if (['ENOTSUP', 'EOPNOTSUPP', 'ENOSYS', 'EPERM'].includes(error.code)) {
-      throw new Error('无法在此目录安全保存工程。请检查目录权限，或选择支持原子保存的本地磁盘目录。', { cause: error });
+  } catch (error) {
+    if (unsupportedLinkCodes.has(error.code)) {
+      throw new Error(projectSpeedFormat.saveUnavailable, {cause:error});
     }
     throw error;
   } finally {
     await fs.rm(temp, { force: true });
   }
+}
+
+// One extra byte detects growth without allowing an unbounded read.
+async function readSnapshotBytes(reader, size) {
+  const buffer = Buffer.allocUnsafe(size + 1);
+  let offset = 0;
+  while (offset < buffer.length) {
+    const { bytesRead } = await reader.read(buffer, offset, buffer.length - offset, null);
+    if (!bytesRead) break;
+    offset += bytesRead;
+  }
+  return buffer.subarray(0, offset);
 }
 
 /** @param {string} file */
@@ -520,19 +540,14 @@ async function readProjectSnapshot(file) {
     const info = await reader.stat();
     if (!info.isFile()) throw new Error('所选工程路径不是文件。');
     if (info.size > maxBytes + maxThumbnailText) throw new Error('工程文件超过 1 MiB 的大小上限。');
-    const buffer = Buffer.allocUnsafe(info.size + 1);
-    let length = 0;
-    while (length < buffer.length) {
-      const { bytesRead } = await reader.read(buffer, length, buffer.length - length, null);
-      if (bytesRead === 0) break;
-      length += bytesRead;
-    }
+    const bytes = await readSnapshotBytes(reader, info.size);
+    const length = bytes.length;
     if (length > info.size) throw new Error('工程文件正在变化。');
-    if (length > maxBytes && !/^\s*\{\s*"thumbnail"\s*:/.test(buffer.subarray(0, 80).toString())) throw new Error('工程文件超过 1 MiB 的大小上限。');
+    if (length > maxBytes && !/^\s*\{\s*"thumbnail"\s*:/.test(bytes.subarray(0, 80).toString())) throw new Error('工程文件超过 1 MiB 的大小上限。');
     try {
-      const doc = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(buffer.subarray(0, length)));
+      const doc = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(bytes));
       if (length > maxBytes && (!embeddedThumbnail(doc) || length - doc.thumbnail.length > maxBytes)) throw new Error();
-      return {doc, bytes:buffer.subarray(0, length)};
+      return {doc, bytes};
     } catch {
       throw new Error('工程文件内容无效或已损坏。');
     }
@@ -547,33 +562,41 @@ async function readProject(file) {
 
 // A sibling backup can be opened directly with the old application. Publish complete, independent
 // bytes without replacing an existing backup, including after a failed save or a concurrent retry.
-async function verifyUpgradeBackup(file, bytes) {
-  const existing = await readProjectSnapshot(file);
-  if (!bytes.equals(existing.bytes)) throw Error(projectSpeedFormat.backupConflict);
+async function matchesUpgradeBackup(file, bytes) {
+  try {
+    const info = await fs.lstat(file);
+    if (!info.isFile() || info.size !== bytes.length) return false;
+    const reader = await fs.open(file, 'r');
+    try { return bytes.equals(await readSnapshotBytes(reader, bytes.length)); }
+    finally { await reader.close(); }
+  } catch (error) {
+    // An absent or unreadable candidate cannot be reused. Leave its name alone and take the next.
+    if (['ENOENT', 'EACCES', 'EPERM'].includes(error.code)) return false;
+    throw error;
+  }
 }
 
 async function publishBackupDirectory(file, temp, bytes) {
-  // exFAT does not support hard links. Renaming a directory containing the complete, synced
-  // file is atomic and cannot replace another non-empty backup directory.
-  const directory = file + '.pre-v' + version;
-  const stage = await fs.mkdtemp(path.join(path.dirname(file),'.backup-dir-'));
-  const stagedFile = path.join(stage,path.basename(file));
-  try {
-    await fs.rename(temp,stagedFile);
-    try { await fs.rename(stage,directory); }
+  // Claim an unused directory exclusively, then publish the already synced copy with a rename.
+  for (let number = 1; ; number++) {
+    const suffix = number === 1 ? '' : '-' + number;
+    const directory = file + '.pre-v' + version + suffix;
+    const backup = path.join(directory, path.basename(file));
+    try { await fs.mkdir(directory, {mode:0o700}); }
     catch (error) {
-      if (!['EEXIST','ENOTEMPTY','EPERM','EACCES'].includes(error.code)) throw error;
+      if (error.code !== 'EEXIST') throw error;
+      if ((await fs.lstat(directory)).isDirectory() && await matchesUpgradeBackup(backup, bytes)) return;
+      continue;
     }
-    await verifyUpgradeBackup(path.join(directory,path.basename(file)),bytes);
-  } finally {
-    await fs.rm(stagedFile,{force:true});
-    await fs.rmdir(stage).catch(error => { if (error.code !== 'ENOENT') throw error; });
+    try { await fs.rename(temp, backup); }
+    catch (error) { await fs.rmdir(directory); throw error; }
+    return;
   }
 }
 
 async function backupBeforeUpgrade(file, snapshot) {
   const ext = path.extname(file);
-  const backup = path.join(path.dirname(file), path.basename(file, ext) + '.pre-v' + version + ext);
+  const stem = path.join(path.dirname(file), path.basename(file, ext) + '.pre-v' + version);
   const temp = path.join(path.dirname(file), '.backup-' + randomUUID() + '.tmp');
   const writer = await fs.open(temp, 'wx', 0o600);
   try {
@@ -581,12 +604,17 @@ async function backupBeforeUpgrade(file, snapshot) {
       await writer.writeFile(snapshot.bytes);
       await writer.sync();
     } finally { await writer.close(); }
-    try { await fs.link(temp, backup); }
-    catch (error) {
-      if (error.code === 'EEXIST') await verifyUpgradeBackup(backup,snapshot.bytes);
-      else if (['ENOTSUP','EOPNOTSUPP','ENOSYS','EPERM','EACCES','EINVAL','UNKNOWN'].includes(error.code)) {
-        await publishBackupDirectory(file,temp,snapshot.bytes);
-      } else throw error;
+    for (let number = 1; ; number++) {
+      const backup = stem + (number === 1 ? '' : '-' + number) + ext;
+      try { await fs.link(temp, backup); return; }
+      catch (error) {
+        if (error.code === 'EEXIST') {
+          if (await matchesUpgradeBackup(backup, snapshot.bytes)) return;
+        } else if (unsupportedLinkCodes.has(error.code)) {
+          await publishBackupDirectory(file, temp, snapshot.bytes);
+          return;
+        } else throw error;
+      }
     }
   } finally { await fs.rm(temp, {force:true}); }
 }
@@ -606,7 +634,7 @@ async function replaceProjectFile(stage, file, expectedDraftRevision = undefined
     if (original && supportedProject(original.doc) && original.doc.version < version) {
       try { await backupBeforeUpgrade(file, original); }
       catch (error) {
-        throw new Error(projectSpeedFormat.backupFailed + ' ' + error.message, {cause:error});
+        throw new Error(projectSpeedFormat.backupFailed, {cause:error});
       }
     }
     await fs.rename(stage, file);

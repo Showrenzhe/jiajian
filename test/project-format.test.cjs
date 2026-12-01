@@ -1008,7 +1008,50 @@ test('old matched narration, implicit speed and fitted placement keep their hist
   }
 });
 
-test('upgrading a cold draft aborts on a backup conflict and permits only one save of the same revision', async t => {
+test('read-only storage and a partial backup write both abort the upgrade before replacement', async t => {
+  const directory = await testDirectory(t), file = path.join(directory, '旧工程.jiajian');
+  const original = Buffer.from(JSON.stringify({format:'sdworkbench',version:1,config:editingConfig(),assets:[]}) + '\r\n');
+  await fs.writeFile(file, original);
+  const opened = await loadProject(file);
+  const open = fs.open;
+  for (const code of ['EROFS', 'ENOSPC']) {
+    const fault = t.mock.method(fs, 'open', async (name, ...args) => {
+      if (!path.basename(name).startsWith('.backup-')) return open(name, ...args);
+      const error = Object.assign(Error('simulated backup failure'), {code});
+      if (code === 'EROFS') throw error;
+      const writer = await open(name, ...args);
+      const writeFile = writer.writeFile.bind(writer);
+      t.mock.method(writer, 'writeFile', async bytes => { await writeFile(bytes.subarray(0, 8)); throw error; });
+      return writer;
+    });
+    await assert.rejects(saveProject(file, opened.config, opened.assets, {overwrite:true}), error => {
+      assert.match(error.message, /升级备份未完成，原文件已保留。请检查目录权限和剩余空间后重试/);
+      assert.equal(error.cause.code, code);
+      return true;
+    });
+    fault.mock.restore();
+    assert.deepEqual(await fs.readFile(file), original);
+    assert.deepEqual(await fs.readdir(directory), [path.basename(file)]);
+  }
+  await saveProject(file, opened.config, opened.assets, {overwrite:true});
+  assert.deepEqual(await fs.readFile(path.join(directory, '旧工程.pre-v8.jiajian')), original);
+});
+
+test('save as on linkless storage still requires confirmation for an existing project', async t => {
+  const directory = await testDirectory(t), file = path.join(directory, '旧工程.jiajian');
+  const old = Buffer.from(JSON.stringify({format:'sdworkbench',version:1,config:editingConfig(),assets:[]}));
+  await fs.writeFile(file, old);
+  t.mock.method(fs, 'link', async () => { throw Object.assign(Error('links unavailable'), {code:'ENOTSUP'}); });
+  const {config, assets} = await loadProject(file);
+  await assert.rejects(saveProject(file, config, assets), {code:'EEXIST'});
+  assert.deepEqual(await fs.readFile(file), old);
+  assert.deepEqual(await fs.readdir(directory), [path.basename(file)]);
+  await saveProject(file, config, assets, {overwrite:true});
+  assert.deepEqual(await fs.readFile(path.join(file + '.pre-v8', path.basename(file))), old);
+  assert.equal(JSON.parse(await fs.readFile(file)).version, 8);
+});
+
+test('upgrading a cold draft numbers a conflicting backup and permits only one save of the same revision', async t => {
   const directory = await testDirectory(t), config = editingConfig(), catalog = new Map();
   const {id} = await createDraftStore(directory).create({name:'旧草稿',config},catalog);
   const file = path.join(directory,id + '.sdworkbench'), backup = path.join(directory,id + '.pre-v8.sdworkbench');
@@ -1020,14 +1063,11 @@ test('upgrading a cold draft aborts on a backup conflict and permits only one sa
   const request = {id, config:opened.config, expectedRevision:opened.revision};
   const otherBackup = JSON.stringify({...document,version:1, draft:{...document.draft,name:'另一份备份'}});
   await fs.writeFile(backup,otherBackup);
-  await assert.rejects(stores[0].save(request,catalog), /备份/);
-  assert.deepEqual(await fs.readFile(file),old);
-  assert.equal(await fs.readFile(backup,'utf8'),otherBackup);
-  await fs.unlink(backup);
   const results = await Promise.allSettled(stores.map(store => store.save(request,catalog)));
   assert.equal(results.filter(result => result.status === 'fulfilled').length,1);
   assert.match(results.find(result => result.status === 'rejected').reason.message,/草稿已更新/);
-  assert.deepEqual(await fs.readFile(backup),old);
+  assert.equal(await fs.readFile(backup,'utf8'),otherBackup);
+  assert.deepEqual(await fs.readFile(path.join(directory, id + '.pre-v8-2.sdworkbench')),old);
   assert.equal(JSON.parse(await fs.readFile(file)).version,8);
   const cold = createDraftStore(directory);
   assert.deepEqual((await cold.list()).map(item => item.id),[id]);
@@ -1038,7 +1078,10 @@ test('on a volume without hard links, a complete backup survives a failed upgrad
   const directory = await testDirectory(t), config = editingConfig(), catalog = new Map();
   const {id} = await createDraftStore(directory).create({name:'旧草稿',config},catalog);
   const file = path.join(directory,id + '.sdworkbench');
-  const backup = path.join(file + '.pre-v8',path.basename(file));
+  const occupied = path.join(file + '.pre-v8',path.basename(file));
+  await fs.mkdir(path.dirname(occupied));
+  await fs.writeFile(occupied, 'earlier backup');
+  const backup = path.join(file + '.pre-v8-2',path.basename(file));
   const document = JSON.parse(await fs.readFile(file));
   const original = Buffer.from(JSON.stringify({...document,version:1},null,2) + '\r\n');
   await fs.writeFile(file,original);
@@ -1056,6 +1099,8 @@ test('on a volume without hard links, a complete backup survives a failed upgrad
   assert.deepEqual(await fs.readFile(file),original);
   assert.deepEqual(await fs.readFile(backup),original);
   const saved = await cold.save(request,catalog);
+  assert.equal(await fs.readFile(occupied,'utf8'), 'earlier backup');
+  await assert.rejects(fs.stat(file + '.pre-v8-3'), {code:'ENOENT'});
   assert.equal(saved.revision,opened.revision + 1);
   assert.equal(JSON.parse(await fs.readFile(file)).version,8);
   assert.deepEqual((await createDraftStore(directory).list()).map(row => row.id),[id]);

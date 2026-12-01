@@ -406,6 +406,12 @@ const draftAutosave = window.createDraftAutosave({
       saved: '草稿已保存', error: '草稿保存失败',
     }[state];
     status.title = error?.message ?? status.textContent;
+    const backupFailed = window.editorMessages.projectSpeedFormat.backupFailed;
+    if (state === 'error' && error?.message === backupFailed) {
+      workspaceToast.show(error.message);
+    } else if (state === 'saved' && $('#workspace-toast-message').textContent === backupFailed) {
+      workspaceToast.dismiss();
+    }
   },
 });
 api.onBeforeDraftClose(async (purpose, awaitDecision) => {
