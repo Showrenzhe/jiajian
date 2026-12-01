@@ -3,7 +3,7 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const { execFileSync } = require('node:child_process');
-const { createHash } = require('node:crypto');
+const { createHash, generateKeyPairSync } = require('node:crypto');
 const { createRequire } = require('node:module');
 const { gzipSync } = require('node:zlib');
 const fs = require('node:fs/promises');
@@ -97,7 +97,7 @@ test('标签触发 Windows 构建，安装包通过校验后发布到 GitHub 草
   assert.equal(checkout.with.ref, 'refs/tags/${{ env.RELEASE_TAG }}');
   assert.equal(checkout.with['persist-credentials'], false);
   const commands = steps.map(step => step.run || '').join('\n');
-  const sequence = ['merge-base --is-ancestor', 'npm ci', 'release-notes.cjs', 'prepare-release-tools.ps1',
+  const sequence = ['merge-base --is-ancestor', '请先替换为正式公钥', 'npm ci', 'release-notes.cjs', 'prepare-release-tools.ps1',
     'npm test', 'npm run test:updates', './test/release-publish.test.ps1', 'npm run dist:win', 'verify-release.cjs',
     'release-assets.ps1 -Version ($env:RELEASE_TAG.Substring(1)) -WriteChecksums', 'publish-release.ps1 -Tag'];
   let last = -1;
@@ -113,6 +113,43 @@ test('标签触发 Windows 构建，安装包通过校验后发布到 GitHub 草
   assert.ok(Object.hasOwn(ci.on, 'pull_request'));
   assert.deepEqual(ci.jobs.checks.steps.filter(s => ['npm ci', 'npm test', 'npm run test:smoke'].includes(s.run)).map(s => s.run),
     ['npm ci', 'npm test', 'npm run test:smoke']);
+});
+
+test('含开发公钥的标签在打包前被拦截，替换后放行', async t => {
+  const workflow = yaml.load(await fs.readFile(path.join(__dirname, '../.github/workflows/release-windows.yml'), 'utf8'));
+  const guard = workflow.jobs.release.steps.find(step => step.id === 'license_key');
+  assert.equal(guard.shell, 'pwsh');
+  assert.equal(guard.if, undefined);
+  assert.equal(guard['continue-on-error'], undefined);
+  assert.match(guard.run, /DEV KEY/);
+  if (process.platform !== 'win32') return;
+
+  const root = await fixture(t);
+  const keyFile = path.join(root, 'src/license-public-key.cjs');
+  await fs.mkdir(path.dirname(keyFile));
+  const script = path.join(root, 'guard.ps1');
+  await fs.writeFile(script, '\ufeff' + guard.run);
+  const check = () => execFileSync('powershell.exe', ['-NoProfile', '-NonInteractive',
+    '-ExecutionPolicy', 'Bypass', '-File', script], { cwd: root, stdio: 'pipe' });
+  const git = (...args) => execFileSync('git', ['-c', 'user.name=Test', '-c', 'user.email=test@example.invalid',
+    '-c', 'commit.gpgsign=false', ...args], { cwd: root, stdio: 'pipe' });
+  git('init');
+  git('commit', '--allow-empty', '-m', '旧版本');
+  git('tag', 'v0.10.1');
+  check();
+  git('commit', '--allow-empty', '-m', '接入授权');
+  assert.throws(check, { status: 1 });
+  const coreFile = path.join(root, 'src/license.cjs');
+  await fs.writeFile(coreFile, '');
+  assert.throws(check, { status: 1 });
+  const pem = generateKeyPairSync('ed25519').publicKey.export({ type: 'spki', format: 'pem' });
+  const keyModule = 'module.exports = ' + JSON.stringify(pem) + ';\n';
+  await fs.writeFile(keyFile, '// DEV KEY，发布前必须替换\n' + keyModule);
+  assert.throws(check, { status: 1 });
+  await fs.writeFile(keyFile, keyModule);
+  check();
+  await fs.unlink(coreFile);
+  assert.throws(check, { status: 1 });
 });
 
 test('托管性能检查在同一台机器独立检出两个版本，始终归档各轮证据', async () => {

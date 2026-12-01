@@ -39,6 +39,21 @@ jobs:
         run: |
           git merge-base --is-ancestor HEAD refs/remotes/origin/main
           if ($LASTEXITCODE -ne 0) { throw '正式标签必须指向已合入 main 的提交。' }
+      - name: 确认离线授权使用正式公钥
+        id: license_key
+        shell: pwsh
+        run: |
+          $keyFile = 'src/license-public-key.cjs'
+          if (!(Test-Path -LiteralPath $keyFile -PathType Leaf)) {
+            # v0.10.1 及之前已发布的旧提交尚未引入授权，可按原标签重跑。
+            git merge-base --is-ancestor HEAD refs/tags/v0.10.1
+            if ($LASTEXITCODE -eq 0) { return }
+            throw '请先替换为正式公钥'
+          }
+          if (Select-String -LiteralPath $keyFile -Pattern 'DEV KEY' -SimpleMatch -Quiet -ErrorAction Stop) {
+            throw '请先替换为正式公钥'
+          }
+          if (!(Test-Path -LiteralPath 'src/license.cjs' -PathType Leaf)) { throw '缺少授权核心 src/license.cjs' }
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: '24'
