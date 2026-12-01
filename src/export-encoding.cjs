@@ -2,6 +2,28 @@
 
 const fs = require('node:fs/promises');
 
+const { execFile } = require('node:child_process');
+const { promisify } = require('node:util');
+const { exportQueue: queueMessages } = require('./ui/messages-zh-cn.js');
+const { mediaTool } = require('./media-tool.cjs');
+
+async function canDecodeVideo(file, signal) {
+  // MP4 metadata can survive a truncated mdat. Decode to EOF and require frames.
+  try {
+    await promisify(execFile)(mediaTool('ffmpeg'), ['-hide_banner', '-loglevel', 'error', '-nostdin',
+      '-xerror', '-abort_on', 'empty_output_stream', '-protocol_whitelist', 'file', '-f', 'mov',
+      '-threads', '2', '-i', file, '-map', '0:v:0', '-map', '0:a:0?', '-f', 'null', '-'],
+    { signal, windowsHide: true });
+    return true;
+  } catch (error) {
+    // Cancellation, a missing tool or an inaccessible file cannot prove corruption.
+    signal?.throwIfAborted();
+    if (Number.isInteger(error.code) &&
+        /invalid data|partial file|corrupt|moov atom not found|error (while |during )?decod|invalid nal|empty output|does not contain any stream|matches no streams|does not match any streams/i.test(error.stderr)) return false;
+    throw Error(queueMessages.decodeUnavailable, { cause: error });
+  }
+}
+
 const encoders = Object.freeze(['libx264', 'h264_nvenc', 'h264_qsv', 'h264_amf']);
 
 function videoEncoderArgs(plan, { intermediate = false, cover = false } = {}) {
@@ -103,4 +125,4 @@ async function verifyFastStart(file) {
   }
 }
 
-module.exports = { encoders, videoEncoderArgs, encodeWithFallback, verifyFastStart };
+module.exports = { canDecodeVideo, encoders, videoEncoderArgs, encodeWithFallback, verifyFastStart };

@@ -7,26 +7,23 @@ const os = require('node:os');
 const path = require('node:path');
 const { setTimeout: delay } = require('node:timers/promises');
 const { app } = require('electron');
+const withoutToneMap = process.argv.includes('--without-tone-map');
+if (withoutToneMap) require('./without-zscale.cjs').loadWithoutZscale();
 const media = require('../src/media.cjs');
-if (process.argv.includes('--without-tone-map')) {
-  require('node:test').mock.method(media,'supportsHdrToneMap',async()=>false);
-}
 const { launchDesktop } = require('../src/desktop.cjs');
 const { saveProject } = require('../src/project-format.cjs');
 const { clickVisible } = require('./desktop-input.cjs');
 const { ffmpeg, normalizationFixture } = require('./fixtures.cjs');
 
 app.disableHardwareAcceleration();
+// Let the assertion handler choose the exit status after closing the window.
+app.on('before-quit', event => event.preventDefault());
 
 async function check() {
   const root=mkdtempSync(path.join(os.tmpdir(),'jiajian-normalization-'));
   app.setPath('userData',path.join(root,'electron'));
   app.setPath('sessionData',path.join(root,'electron'));
-  if (!(await ffmpeg(['-h','encoder=libx264'])).includes('yuv420p10le')) {
-    console.log('跳过 HDR 桌面场景：当前 libx264 不支持 10 bit。');
-    await fs.rm(root,{recursive:true,force:true});
-    return;
-  }
+  assert.ok((await ffmpeg(['-h','encoder=libx264'])).includes('yuv420p10le'), 'HDR 桌面回归需要支持 10 位的 libx264');
   const profile=path.join(root,'profile');
   const project=path.join(root,'色彩与帧率.jiajian');
   let savePath=project;
@@ -97,15 +94,18 @@ async function check() {
   try {
     await view('light',1420,960);
     await click('#home-create');
-    await wait('!'+query('#material-import')+'.disabled','打开剪辑台');
+    await wait('!'+query('#material-import')+'.disabled && !document.documentElement.classList.contains("workspace-transitioning")','打开剪辑台');
+    if (await read(query('#editing-tour button')+'?.checkVisibility()')) await click('#editing-tour button');
     await click('#material-import');
     await click('#material-import-files');
     await wait(query(pq+' .material-hdr')+'?.textContent==="HDR" && '+query(vfr)+' && !'+query(vfr+' .material-hdr'),'只有 HDR 素材带有标记');
     const supported=(await read('workbench.hdrPolicy()')).toneMapAvailable;
+    assert.equal(supported,!withoutToneMap,'实际滤镜探测应与测试构建一致');
     const first=await proxyMedia();
     assert.equal(first.media.hdr,supported ? undefined : 'smpte2084');
     const before=await hdrFrame();
     await wait(query('#material-hdr-notice')+'.hidden==='+supported,'素材库显示实际降级状态');
+    if (withoutToneMap) assert.match(await read(query('#material-hdr-notice')+'.textContent'), /将保持 HDR/);
     await capture('light-hdr-material');
     await click('#app-settings');
     await click('#performance-settings summary');

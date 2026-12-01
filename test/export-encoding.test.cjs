@@ -145,7 +145,7 @@ test('60 to 30 fps keeps attached captions, narration, music and graphics on the
   }
 });
 
-test('four actual preset MP4s have the selected dimensions, frame boundaries, final loudness and fast start', async (t) => {
+test('three hardware failure paths and software keep preset dimensions, frame boundaries, loudness and fast start', async (t) => {
   const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'jiajian-export-presets-'));
   t.after(() => fs.rm(directory, { recursive: true, force: true }));
   const source = path.join(directory, 'input.mp4');
@@ -170,11 +170,30 @@ test('four actual preset MP4s have the selected dimensions, frame boundaries, fi
   ]);
   const asset = await inspectAsset(source, 'video');
   const [plan] = planMontage(config, new Map([['a', asset]]));
+  const diagnostics = require('../src/diagnostics.cjs').createDiagnostics(directory);
+  const cases = {
+    portrait1080: ['h264_nvenc', 'unavailable', 'hardware-unavailable'],
+    landscape1080: ['h264_qsv', 'initialization', 'hardware-device-error'],
+    square1080: ['h264_amf', 'midstream', 'hardware-device-error'],
+  };
   for (const [key, value] of Object.entries(EXPORT_PRESETS)) {
     if (key === 'project') continue;
     const actual = applyExportPreset(plan, key);
     const file = path.join(directory, key + '.mp4');
-    const result = await renderExportFile(actual, file);
+    const [encoder, failure, reason] = cases[key] ?? ['libx264'];
+    const attempts = [];
+    const result = await encodeWithFallback(actual, encoder, null, async () => {
+      if (failure === 'unavailable') throw Error('Unknown encoder h264_nvenc');
+    }, async candidate => {
+      attempts.push(candidate.exportEncoder);
+      if (candidate.exportEncoder !== 'libx264') {
+        if (failure === 'initialization') throw Error('h264_qsv: Error initializing the encoder');
+        throw Error('h264_amf: SubmitInput failed: AMF_FAIL after frame 12');
+      }
+      return renderExportFile(candidate, file);
+    });
+    assert.deepEqual(attempts, failure && failure !== 'unavailable' ? [encoder, 'libx264'] : ['libx264']);
+    assert.equal(result.fallbackReason, reason);
     assert.equal(result.actualEncoder, 'libx264');
     await verifyFastStart(file);
     const [stream] = JSON.parse(
@@ -196,6 +215,12 @@ test('four actual preset MP4s have the selected dimensions, frame boundaries, fi
     const stats = await measureMusicLoudness(await inspectAsset(file, 'video'));
     assert.ok(Math.abs(stats.integratedLufs + 14) <= 1 && stats.truePeakDbtp <= -1, JSON.stringify(stats));
   }
+  const logged = await diagnostics.snapshot({
+    getVersion: () => 'test', getGPUInfo: async () => ({}), getGPUFeatureStatus: () => ({}),
+  });
+  assert.deepEqual(logged.events.filter(row => row.event === 'encoder-fallback')
+    .map(row => [row.requestedEncoder, row.actualEncoder, row.fallbackReason]),
+  Object.keys(EXPORT_PRESETS).filter(key => cases[key]).map(key => [cases[key][0], 'libx264', cases[key][2]]));
   const [extraction] = planExtraction(['a'], new Map([['a', asset]]));
   assert.equal(applyExportPreset(extraction, 'landscape4k'), extraction);
   assert.equal(
