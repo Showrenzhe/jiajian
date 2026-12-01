@@ -1,6 +1,7 @@
 # Exercise the GitHub CLI calls with a local release fixture.
 $ErrorActionPreference = 'Stop'
 $publishScript = (Resolve-Path (Join-Path $PSScriptRoot '../scripts/publish-release.ps1')).Path
+$assetScript = Join-Path $PSScriptRoot '../scripts/release-assets.ps1'
 $sandbox = Join-Path ([IO.Path]::GetTempPath()) ('jiajian-publish-test-' + [guid]::NewGuid())
 [void][IO.Directory]::CreateDirectory((Join-Path $sandbox 'dist'))
 
@@ -48,9 +49,25 @@ try {
         $state = @{ release = $null; uploads = 0; publications = 0; interrupt = $true; badHash = $false; preview = $version.Contains('-') }
         $manifest = if ($state.preview) { 'preview.yml' } else { 'latest.yml' }
         $setup = "Jiajian-Setup-$version-x64.exe"
-        $expected = @($setup, "$setup.blockmap", $manifest)
+        $payloads = @($setup, "$setup.blockmap", $manifest)
+        $expected = $payloads + 'SHA256SUMS.txt'
         Set-Content package.json (@{ version = $version } | ConvertTo-Json)
-        foreach ($name in $expected) { Set-Content -LiteralPath (Join-Path 'dist' $name) 'fixture' }
+        foreach ($name in $payloads) { Set-Content -LiteralPath (Join-Path 'dist' $name) "fixture $name" }
+        $listed = @(& $assetScript -Version $version -WriteChecksums)
+        if (Compare-Object $expected $listed -CaseSensitive) { throw 'unexpected release asset names' }
+        $expectedLines = foreach ($name in $payloads) {
+            (Get-FileHash -LiteralPath (Join-Path 'dist' $name) -Algorithm SHA256).Hash.ToLowerInvariant() + '  ' + $name
+        }
+        if (Compare-Object $expectedLines (Get-Content -LiteralPath 'dist/SHA256SUMS.txt') -CaseSensitive) { throw 'wrong SHA256SUMS entries' }
+        Add-Content -LiteralPath 'dist/SHA256SUMS.txt' 'stale checksum'
+        try {
+            & $publishScript -Tag $tag -Notes 'notes.md'
+            throw 'expected stale checksum list rejection'
+        } catch {
+            if ($_.Exception.Message -notmatch 'SHA256SUMS.txt') { throw }
+        }
+        if ($state.release) { throw 'checksum list failure created a draft' }
+        $null = & $assetScript -Version $version -WriteChecksums
         try {
             & $publishScript -Tag $tag -Notes 'notes.md'
             throw 'expected interrupted upload'

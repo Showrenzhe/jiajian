@@ -10,7 +10,7 @@
 
 ## 安装
 
-首次安装请在正式版发布页下载 Windows x64 的 `Jiajian-Setup-版本号-x64.exe`，安装后从开始菜单打开「佳剪」。[正式版发布页](https://github.com/Showrenzhe/jiajian/releases/latest)
+首次安装请在负责人通知的正式版本页面下载 Windows x64 安装包，核对校验码，安装后从开始菜单打开「佳剪」。[同事首次安装指南](docs/install-guide.md) · [正式版发布页](https://github.com/Showrenzhe/jiajian/releases/latest)
 
 公开安装版 0.9.0 和 0.8.x 可在「软件更新」中检查并安装新版。使用离线安装版 0.9.0 的同事，请保存草稿、退出佳剪，从正式版发布页下载新版安装包覆盖一次，此后可在应用内更新。0.10.0 首次覆盖保存旧工程时会自动备份原文件。[0.10.0 更新说明](release-notes/v0.10.0.md) · [升级与回退指南](docs/migration.md)
 
