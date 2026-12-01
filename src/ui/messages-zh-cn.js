@@ -5,6 +5,7 @@
   if (typeof module === 'object' && module.exports) module.exports = messages;
 })(Object.freeze({
   exportUi: {
+    frameRate:fps=>fps == null ? '保持工程帧率' : `${fps} 帧/秒`,
     project:'从当前工程读取画幅、帧率和响度。', originalMix:'沿用原始混音响度', peak:'峰值上限 −1 dBTP',
     loading:'正在读取设置…', checking:'正在复核已完成的文件和剩余素材…', stopping:'正在停止导出，已保存的成片会保留。',
     queue:'查看导出队列', readFailed:'无法读取队列。',

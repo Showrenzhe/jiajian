@@ -16,7 +16,9 @@ window.mountExportSettings = ({ api, projectFormat, previewAvailable, preview, f
   const status = $('#export-settings-status');
   const queueList = $('#export-queue-list');
   const homeEntry = $('#export-recovery-entry');
-  for (const [key, { label }] of Object.entries(window.exportFormats)) preset.add(new Option(label, key));
+  for (const [key, { label, fps }] of Object.entries(window.exportFormats)) {
+    preset.add(new Option(`${label} · ${labels.frameRate(fps)}`, key));
+  }
   let settings,
     working = false,
     generation = 0,
@@ -40,7 +42,7 @@ window.mountExportSettings = ({ api, projectFormat, previewAvailable, preview, f
     const audio = loudness ? loudness + ' LUFS · ' + labels.peak : labels.originalMix;
     const bitrate = format.bitrate ?? Math.max(4, Math.round((width * height * fps) / 8000000));
     const quality = encoder.value === 'libx264' ? 'CRF 20' : bitrate + ' Mb/s';
-    $('#export-output-format').textContent = [width + ' × ' + height, fps + ' fps', quality, audio].join(' · ');
+    $('#export-output-format').textContent = [width + ' × ' + height, labels.frameRate(fps), quality, audio].join(' · ');
   }
 
   function setBusy(value) {
