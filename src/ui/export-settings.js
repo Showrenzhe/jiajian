@@ -7,8 +7,7 @@ window.mountExportSettings = ({ api, projectFormat, previewAvailable, preview, f
   const fields = $('#export-preferences');
   const preset = $('#export-preset'),
     encoder = $('#export-encoder');
-  const concurrency = $('#export-concurrency'),
-    sidecar = $('#export-sidecar');
+  const concurrency = $('#export-concurrency');
   const save = $('#export-settings-save'),
     play = $('#export-settings-preview');
   const close = $('#export-settings-close'),
@@ -124,7 +123,6 @@ window.mountExportSettings = ({ api, projectFormat, previewAvailable, preview, f
       encoder.value = saved.encoder;
       concurrency.value = saved.concurrency;
       concurrency.max = Math.max(256, saved.concurrency);
-      sidecar.checked = saved.sidecar;
       describe();
       setBusy(working);
     } catch (error) {
@@ -140,7 +138,6 @@ window.mountExportSettings = ({ api, projectFormat, previewAvailable, preview, f
         preset: preset.value,
         encoder: encoder.value,
         concurrency: concurrency.valueAsNumber,
-        sidecar: sidecar.checked,
       });
       if (settings.preset !== next.preset || settings.encoder !== next.encoder) formatChanged();
       settings = next;

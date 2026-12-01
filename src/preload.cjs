@@ -5,7 +5,7 @@ const { contextBridge, ipcRenderer, webUtils } = require('electron');
 /** @typedef {'project'|'portrait1080'|'landscape1080'|'landscape4k'|'square1080'} ExportPreset */
 /** @typedef {'libx264'|'h264_nvenc'|'h264_qsv'|'h264_amf'} ExportEncoder */
 /** @typedef {{preset:ExportPreset, encoder:ExportEncoder}} ExportOptions */
-/** @typedef {ExportOptions & {concurrency:number, sidecar:boolean}} ExportSettings */
+/** @typedef {ExportOptions & {concurrency:number}} ExportSettings */
 /** @typedef {{id:string, count:number, completed:number, remaining:number, createdAt:number}} ExportQueueSummary */
 
 async function invoke(channel, value) {

@@ -132,7 +132,11 @@ async function scenario(root, phase) {
       await delay(40);
     }
   }
-  const movies = async () => (await fs.readdir(output)).filter((name) => name.endsWith('.mp4')).sort();
+  const movies = async () => {
+    const files = await fs.readdir(output);
+    assert.ok(files.every(name => name.endsWith('.mp4')), '输出目录只保留最终 MP4');
+    return files.sort();
+  };
   const hash = async (file) =>
     createHash('sha256')
       .update(await fs.readFile(path.join(output, file)))
@@ -309,7 +313,6 @@ async function scenario(root, phase) {
       assert.equal(frames.length, 24);
       assert.ok(frames[1] < Math.max(frames[0], frames[2]), '前段为红、蓝或紫色');
       assert.ok(frames[13] > Math.max(frames[12], frames[14]), '第 16 帧起为绿色');
-      await fs.access(file.replace(/\.mp4$/i, '.json'));
     }
     await click('#export-settings-close');
     await wait('document.querySelectorAll("#history-list li").length===2');
