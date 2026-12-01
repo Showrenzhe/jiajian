@@ -145,6 +145,7 @@ function createLicenseGate({ store, dialogs, show, workbenchPage }) {
       });
     },
     ready() {
+      if (restricted || !workspace || workspace.isDestroyed()) return;
       closeGate();
       if (show && initialStatus.daysLeft <= 14) {
         void dialogs.showMessageBox(workspace, { type: 'info', title: messages.info, message: messages.expirySoon(initialStatus.daysLeft) });
