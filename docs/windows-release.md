@@ -75,3 +75,30 @@ node scripts/verify-release.cjs "$env:TEMP/jiajian-notes.md"
 | v0.8.0 | 83 | 0 |
 
 范围包括当前可下载的安装包。该记录无法判断已下载副本的去向、历史已撤回附件或第三方二进制中的任意内容。
+
+## 如何暂停某个版本的推送
+
+### 稳定通道怎样找到最新版？
+
+佳剪公开安装版 0.9.0 和 0.10.0 使用同一版更新器。每次成功检查时，更新器先读 GitHub 的公开版本列表，再向仓库的 `/releases/latest` 询问哪一个标签是最新正式版。例如返回 `v0.10.0` 时，它会读取该标签附件中的 `latest.yml`。佳剪核对清单里的版本号、标签和安装包文件名，版本高于本机才提示更新。若被选中的新版本缺少清单，稳定通道会报错。[最新版入口](https://github.com/Showrenzhe/jiajian/releases/latest) · [佳剪更新逻辑](../src/app-updates.cjs)
+
+### 将 v0.10.0 标成预发布后，谁还能看到？
+
+GitHub 的最新正式版排除预发布。修改生效后，下次成功检查的稳定通道会读取新的 Latest 所指版本。已经打开的窗口可能保留上次发现的更新，检查失败时也可能显示旧提示。已经标成预发布的版本仍有公开页面和手动下载链接。单改页面标记不会把 `v0.10.0` 变成佳剪预览通道识别的 `-preview.N` 标签。[GitHub 发布接口说明](https://docs.github.com/en/rest/releases/releases#get-the-latest-release)
+
+### 隐藏或删除版本，下载好的安装包会怎样？
+
+GitHub 的改动只影响后续在线检查或下载，电脑上已下载的文件仍在。佳剪关闭了自动下载和正常退出时自动安装。在当前会话已显示「已下载」的电脑上，「保存并重启更新」仍可启动本机安装包。请同事避开该按钮，保存工程并正常退出。重新打开后可再检查稳定通道。手工下载到文件夹的安装包也请先勿运行。
+
+### 已经装了 0.10.0，怎样回到 0.9.0？
+
+1. 保存工作并退出佳剪。先备份 `%APPDATA%\佳剪\run-data`、另存的工程、工程旁的素材库及源素材。保留当前 v8 工程副本，供以后用支持 v8 的版本打开。
+2. 在官方 **v0.9.0** 页面下载 `Jiajian-Setup-0.9.0-x64.exe`，在同一个 Windows 账户中手动安装。佳剪的自动更新不会降级。[v0.9.0 发布页](https://github.com/Showrenzhe/jiajian/releases/tag/v0.9.0)
+3. 打开 0.9.0 核对版本，从「打开工程」选择升级前用 0.9.0 保存的工程副本，或其首次覆盖保存时生成的备份，例如 `样片.pre-v8.jiajian`、`样片.jiajian.pre-v8/样片.jiajian`。本地草稿也可从升级前的备份恢复。核对画面与口播后再继续剪。0.9.0 无法读取 v8。如果只有在 0.10.0 新建或保存后的 v8 文件，需使用支持 v8 的版本继续编辑。[升级与回退](migration.md#更新与回退) · [旧工程备份与恢复](time-model.md#旧工程备份与恢复)
+
+### 负责人怎样暂停 v0.10.0？
+
+1. 先通知同事暂停「下载更新」及「保存并重启更新」。从仓库首页右侧进入 Releases，打开准备接替的正式版，确认它有安装包、同名差分文件及可下载的 `latest.yml`。2026-11-30 的只读核对中，Latest 为 v0.10.0，v0.9.0 的稳定清单可读且版本号正确。操作当天重新核对。[版本列表](https://github.com/Showrenzhe/jiajian/releases)
+2. 负责人决定暂停后，使用有写入权限的账户，在 v0.10.0 旁点铅笔 **Edit**，勾选 **This is a pre-release**（预发布），点 **Update release** 保存。[GitHub 编辑发布说明](https://docs.github.com/en/repositories/releasing-projects-on-github/managing-releases-in-a-repository#editing-a-release)
+3. 打开公开的「最新正式版」入口，确认落到准备接替的正式版。如果落点与预期不同，编辑预期的正式版，例如 v0.9.0，勾选 **Set as the latest release**，点 **Update release**，再验证一次。[最新正式版](https://github.com/Showrenzhe/jiajian/releases/latest)
+4. 用公开安装版 0.9.0 的测试机正常退出、重开，选择「稳定」后点「检查更新」。若 Latest 已指向 0.9.0，预期显示「已是最新版本」。若检查报错或仍提示 0.10.0，保持暂停通知，再核对公开入口、清单及网络。实际切换后的线上结果须由负责人操作后确认。
