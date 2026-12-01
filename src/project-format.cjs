@@ -53,7 +53,11 @@ function legacySubtitleStyle(style) {
 function supportedProject(project) {
   return project?.format === format && (project.version === version || migrations.has(project.version));
 }
+function newerProject(project) {
+  return project?.format === format && Number.isSafeInteger(project.version) && project.version > version;
+}
 function migrateProject(project) {
+  if (newerProject(project)) throw Error(projectSpeedFormat.newerVersion);
   if (!supportedProject(project)) throw Error('不支持此工程文件格式或版本。');
   let current=project;
   while (migrations.has(current.version)) current=migrations.get(current.version)(current);
@@ -628,6 +632,7 @@ async function replaceProjectFile(stage, file, expectedDraftRevision = undefined
       if (error.code === 'ENOENT') return null;
       throw error;
     });
+    if (newerProject(original?.doc)) throw Error(projectSpeedFormat.newerVersion);
     if (expectedDraftRevision !== undefined && expectedDraftRevision !== (original?.doc.draft?.revision ?? 0)) {
       throw Error('草稿已更新，请重新打开后再保存。');
     }
@@ -728,4 +733,4 @@ async function restoreLocatedEdits(config,catalog,found,directory,inspect) {
     found.set(id,await inspect(file,'video'));
   }
 }
-module.exports = { embeddedThumbnail, readProject, saveProject, loadProject, projectReferences, normalizeScriptModel, missingReferences, validateCuts, restoreLocatedEdits, supportedProject, replaceProjectFile };
+module.exports = { embeddedThumbnail, readProject, saveProject, loadProject, projectReferences, normalizeScriptModel, missingReferences, validateCuts, restoreLocatedEdits, supportedProject, newerProject, replaceProjectFile };

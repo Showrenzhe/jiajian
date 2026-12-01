@@ -1190,8 +1190,45 @@ test('reports missing media and rejects incompatible or undeclared asset referen
   await assert.rejects(loadProject(file), /素材清单与引用不一致/);
   await fs.writeFile(file, JSON.stringify({ ...saved, assets: [{ ...saved.assets[0], path: '../relative.mp4' }] }));
   await assert.rejects(loadProject(file), /缺失或类型不匹配/);
-  await fs.writeFile(file, JSON.stringify({ ...saved, version: saved.version + 1 }));
+  await fs.writeFile(file, JSON.stringify({ ...saved, format:'unrelated', version:saved.version + 1 }));
   await assert.rejects(loadProject(file), /不支持此工程文件格式或版本/);
+});
+
+test('a newer project is refused before opening media or replacing existing project and draft files', async t => {
+  const directory = await testDirectory(t);
+  const config = editingConfig(), catalog = new Map();
+  const active = createDraftStore(directory);
+  const {id, revision} = await active.create({name:'未来草稿',config},catalog);
+  const draftFile = path.join(directory, id + '.sdworkbench');
+  const document = JSON.parse(await fs.readFile(draftFile));
+  const bytes = Buffer.from(JSON.stringify({...document, version:document.version + 1, config:null,
+    assets:{futureLayout:true}, thumbnail:'unknown'}, null, 2) + '\r\n');
+  const message = '此工程由更高版本的佳剪保存，请升级佳剪后再打开';
+  for (const file of [path.join(directory, 'future.jiajian'), draftFile]) {
+    await fs.writeFile(file, bytes);
+    await assert.rejects(loadProject(file), {message});
+    await assert.rejects(saveProject(file, config, catalog, {overwrite:true}), {message});
+    assert.deepEqual(await fs.readFile(file), bytes);
+  }
+  await assert.rejects(active.save({id, expectedRevision:revision, config}, catalog), {message});
+  const store = createDraftStore(directory);
+  const [row] = await store.list();
+  assert.equal(row.name, '未来草稿');
+  assert.equal(store.cover(id, revision), null);
+  assert.equal(await store.thumbnail(id, revision), null);
+  await assert.rejects(store.open(id), {message});
+  await assert.rejects(store.save({id, expectedRevision:revision, config}, catalog), {message});
+  assert.deepEqual(await fs.readFile(draftFile), bytes);
+  const futureLayout = Buffer.from(JSON.stringify({format:document.format, version:document.version + 2, metadata:{title:'另一种结构'}}));
+  await fs.writeFile(draftFile, futureLayout);
+  const reopened = createDraftStore(directory);
+  const [fallback] = await reopened.list();
+  assert.equal(fallback.id, id);
+  assert.equal(fallback.name, '新版草稿');
+  await assert.rejects(reopened.open(id), {message});
+  await assert.rejects(reopened.save({id, expectedRevision:fallback.revision, config}, catalog), {message});
+  assert.deepEqual(await fs.readFile(draftFile), futureLayout);
+  assert.ok(!(await fs.readdir(directory)).some(name => name.includes('.pre-v') || name.startsWith('.draft-')));
 });
 
 test('bounds manifest input before parsing and rejects damaged JSON', async (t) => {

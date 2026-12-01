@@ -3,7 +3,8 @@
 const { createHash, randomUUID } = require('node:crypto');
 const fs = require('node:fs/promises');
 const path = require('node:path');
-const { saveProject, loadProject, readProject, embeddedThumbnail, projectReferences, supportedProject, replaceProjectFile } = require('./project-format.cjs');
+const { saveProject, loadProject, readProject, embeddedThumbnail, projectReferences, supportedProject, newerProject, replaceProjectFile } = require('./project-format.cjs');
+const { projectSpeedFormat } = require('./ui/messages-zh-cn.js');
 const { imageExtensions, videoExtensions } = require('./media.cjs');
 const { withDraftFolderMirror } = require('./library-folders.cjs');
 const { isMaterialPath } = require('./material-path.cjs');
@@ -110,6 +111,8 @@ function createDraftStore(directory,resolvePath,inspect,sourceEditDirectory,load
           digest(JSON.stringify(index.entries))!==index.checksum) throw Error('索引无效。');
       const cached=new Map();
       for(const row of index.entries) {
+        // A newer application may now understand a version this index could only list.
+        if (row.newerVersion) continue;
         const id=row.meta?.id;
         if(!idPattern.test(id) || cached.has(id) || typeof row.stamp!=='string' ||
             typeof row.embedded!=='boolean' || row.embedded!==Boolean(row.hash) ||
@@ -134,6 +137,15 @@ function createDraftStore(directory,resolvePath,inspect,sourceEditDirectory,load
   }
 
   async function recordDocument(id,doc,stamp) {
+    if (newerProject(doc)) {
+      let meta;
+      try { meta = draftMeta(id, doc.draft); }
+      catch {
+        const {mtime} = await fs.lstat(snapshotPath(id));
+        meta = {id, name:projectSpeedFormat.newerDraft, revision:1, updatedAt:mtime.toISOString()};
+      }
+      return {meta,cover:null,embedded:false,hash:null,stamp,newerVersion:doc.version};
+    }
     if(!supportedProject(doc)) throw Error('草稿记录无效。');
     const meta=draftMeta(id,doc.draft);
     if (Array.isArray(doc.config?.shots)) {
@@ -253,11 +265,10 @@ function createDraftStore(directory,resolvePath,inspect,sourceEditDirectory,load
   function save({ id, name, config, expectedRevision }, catalog) {
     return serialize(async () => {
       const record=find(id), {meta}=record;
-      if (await fileStamp(snapshotPath(id))!==record.stamp) {
-        await scan();
-        throw new Error('草稿已更新，请重新打开后再保存。');
-      }
-      if (!Number.isSafeInteger(expectedRevision) || expectedRevision !== meta.revision || meta.revision >= Number.MAX_SAFE_INTEGER) {
+      const changed = await fileStamp(snapshotPath(id)) !== record.stamp;
+      if (changed) await scan();
+      if (records.get(id)?.newerVersion) throw Error(projectSpeedFormat.newerVersion);
+      if (changed || !Number.isSafeInteger(expectedRevision) || expectedRevision !== meta.revision || meta.revision >= Number.MAX_SAFE_INTEGER) {
         throw new Error('草稿已更新，请重新打开后再保存。');
       }
       return write({ id, name: cleanName(name, meta.name), updatedAt: new Date().toISOString(), revision: meta.revision + 1 }, config, catalog);
