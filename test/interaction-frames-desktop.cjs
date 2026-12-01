@@ -488,6 +488,49 @@ async function run() {
       await clickVisible(wc,'#invert-preview-selection');
       assert.equal(await read(selector(list) + '.querySelector(".batch-select").checked'),false);
     }
+    // Run after the historical gestures so their caches and input order stay comparable.
+    // The cross-version paired-v1 protocol has six fixed scenes, including on versions without snapping.
+    if (!paired) {
+      if (large) {
+        chosenProject = project;
+        await clickVisible(wc, '#open-project');
+        await waitFor(selector(cell(shotsCount - 1, 0)) + ' !== null');
+      }
+      const snapControl = '#timeline-snap';
+      if (await read(selector(snapControl) + '.ariaPressed') !== 'true') await clickVisible(wc, snapControl);
+      assert.equal(await read(selector(snapControl) + '.ariaPressed'), 'true');
+      await read(`(() => {
+        const zoom = document.querySelector('#track-zoom');
+        zoom.value = zoom.max;
+        zoom.dispatchEvent(new Event('input'));
+        document.querySelector('#timeline-clock').scrollLeft = 0;
+      })()`);
+      await delay(700);
+      const origin = cell(0, 0), destination = cell(1, 1);
+      const sourceId = await read(clipSource(origin)), targetId = await read(clipSource(destination));
+      assert.ok(sourceId && targetId && sourceId !== targetId, '吸附拖动的两个格子必须能区分素材');
+      const grab = await point(origin), drop = await point(destination);
+      const boundary = await size(destination, 'left');
+      drop.x = Math.round(boundary) + 3;
+      await sample('snapDrag', async () => {
+        await mouseDown(grab);
+        await sweep(t => mouseMove(between(grab, drop, wave(t))));
+      });
+      // Read the guide after timing, with the pointer still held at the target edge.
+      const guideAtEdge = await read(`(() => {
+        const canvas = document.querySelector('.timeline-snap-overlay');
+        const rect = canvas.getBoundingClientRect();
+        if (!rect.width || ${drop.y} < rect.top || ${drop.y} >= rect.bottom) return false;
+        const column = Math.round((${boundary} - rect.left) * canvas.width / rect.width);
+        const pixels = canvas.getContext('2d').getImageData(column - 2, 0, 5, 1).data;
+        return pixels.some((alpha, i) => i % 4 === 3 && alpha > 0);
+      })()`);
+      await mouseUp(drop);
+      assert.ok(guideAtEdge, '应在目标片段起点绘出吸附线');
+      await waitFor(clipSource(destination) + ' === ' + JSON.stringify(sourceId) + ' && '
+        + clipSource(origin) + ' === ' + JSON.stringify(targetId));
+      Object.assign(results.snapDrag, { guideAtEdge, swapped: true });
+    }
     if (trace) await presentationFeedback(wc.debugger, Object.keys(results));
     assert.equal(sourceFingerprint(), sourceSha256, '采样期间源码有改动，请重跑以便比较同一版本');
     const report = path.resolve(process.env.JIAJIAN_BENCH_REPORT || ('run-data/benchmarks/'+(large?'large':'standard')+'.json'));
