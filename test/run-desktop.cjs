@@ -9,6 +9,7 @@ const smoke = [
   'desktop.cjs',
   'draft-delete-desktop.cjs',
   'upgrade-backup-desktop.cjs',
+  'newer-project-desktop.cjs',
   'cut-shortcuts-desktop.cjs',
   'command-palette-desktop.cjs',
   'timeline-edit-controls-desktop.cjs',
@@ -61,6 +62,9 @@ async function run() {
       } else if (name === 'seed-batch-desktop.cjs') {
         scenarioTemp = await fs.mkdtemp(path.join(tempDirectory, 'jiajian-seed-'));
         Object.assign(env, { JIAJIAN_BATCH_SEED_TEST_ROOT: scenarioTemp, TEMP: scenarioTemp, TMP: scenarioTemp, TMPDIR: scenarioTemp });
+      } else if (name === 'newer-project-desktop.cjs') {
+        scenarioTemp = await fs.mkdtemp(path.join(tempDirectory, 'jiajian-newer-'));
+        env.JIAJIAN_NEWER_TEST_ROOT = scenarioTemp;
       } else if (name === 'upgrade-backup-desktop.cjs') {
         scenarioTemp = await fs.mkdtemp(path.join(tempDirectory, 'jiajian-backup-'));
         env.JIAJIAN_BACKUP_TEST_ROOT = scenarioTemp;

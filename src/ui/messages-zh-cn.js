@@ -176,6 +176,8 @@
     invalidOverflow: index => `第 ${index + 1} 组分镜的超限处理方式无效。`,
     fileExists:'该工程文件已存在。请选择其他名称，或确认覆盖。',
     saveUnavailable:'无法在此目录安全保存工程。请检查目录权限，或选择支持原子保存的本地磁盘目录。',
+    newerDraft:'新版草稿',
+    newerVersion:'此工程由更高版本的佳剪保存，请升级佳剪后再打开',
     backupFailed:'升级备份未完成，原文件已保留。请检查目录权限和剩余空间后重试。',
   },
   videoSpeed: {
