@@ -4,6 +4,28 @@
   if (typeof window !== 'undefined') window.editorMessages = messages;
   if (typeof module === 'object' && module.exports) module.exports = messages;
 })(Object.freeze({
+  license: {
+    machineUnavailable: '无法读取机器码',
+  },
+  licenseIssuer: {
+    issuerRuntimeMissing: '找不到 Node.js 运行环境。请让管理员在这台电脑上配置 Node.js 后再双击此工具。',
+    folder: '佳剪发证', issuedFolder: '已发证', logFile: '发证记录.csv',
+    logHeader: '工号,机器码,签发日,到期日',
+    usage: '请双击“生成密钥”或“发证”，也可以使用 node issue.cjs keygen 或 node issue.cjs issue。',
+    keysExist: dir => `已有密钥文件，已停止生成。请在此处查看并备份已有密钥：${dir}`,
+    keysMissing: '请先双击“生成密钥”。若以前发过证，请从备份恢复原来的 private.pem 和 public.pem。',
+    keysInvalid: '无法使用这对密钥。请从同一份备份恢复 private.pem 和 public.pem。',
+    backup: dir => `密钥已保存在 ${dir}。请备份 private.pem，不要发给任何人。建议在两个不同的地方各存一份。`,
+    publicKey: '下面是可以发给 Codex 的公钥，请连同首尾两行一起复制。',
+    employeePrompt: '请输入工号：', machinePrompt: '请输入机器码：', daysPrompt: '有效天数（按回车使用 90 天）：',
+    employeeInvalid: '请输入 1 至 64 个字符的工号，以字母、汉字或数字开头。可含空格、点、下划线和短横线，避免使用 Windows 保留名称或以点结尾。',
+    machineInvalid: '机器码应为五组四位十六进制字符，中间用短横线分隔。请重新输入。',
+    daysInvalid: '请输入正整数天数，到期年份须在 9999 年以内。',
+    cancelled: '输入已结束，本次发证已取消。',
+    issued: file => `授权文件已生成，请把这个文件发给同事：${file}`,
+    busy: file => `发证目录正在使用。请关闭其他发证窗口后重试。若之前异常关机，请核对最近的发证记录与授权文件，再移走占用标记：${file}`,
+    storage: detail => `无法完成保存。请关闭打开的发证记录表，检查目录权限和剩余空间后重试。\n${detail}`,
+  },
   exportUi: {
     frameRate:fps=>fps == null ? '保持工程帧率' : `${fps} 帧/秒`,
     project:'从当前工程读取画幅、帧率和响度。', originalMix:'沿用原始混音响度', peak:'峰值上限 −1 dBTP',
