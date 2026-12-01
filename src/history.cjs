@@ -37,10 +37,14 @@ async function readHistory(directory) {
 
 async function remember(directory, history, results) {
   const createdAt = new Date().toISOString();
-  const entries = results.filter(item=>!item.entryId || !history.some(row=>row.entryId===item.entryId))
-    .map(({ name, path: file, entryId,batchId }) => ({ name, path: file, createdAt, ...(entryId && {entryId,batchId}) }));
+  const previous = new Map(history.filter(row=>row.entryId).map(row=>[row.entryId,row]));
+  const entries = results.filter(item=>{
+    const existing=previous.get(item.entryId);
+    return !existing || (existing.batchId===item.batchId && existing.path!==item.path);
+  }).map(({ name, path: file, entryId,batchId }) => ({ name, path: file, createdAt, ...(entryId && {entryId,batchId}) }));
   if (!entries.length) return;
-  const rows=[...entries.reverse(),...history].slice(0,historyLimit);
+  const updated=new Set(entries.map(row=>row.entryId).filter(Boolean));
+  const rows=[...entries.reverse(),...history.filter(row=>!updated.has(row.entryId))].slice(0,historyLimit);
   await persist(directory,rows,history[redirects]);
   history.splice(0,history.length,...rows);
 }

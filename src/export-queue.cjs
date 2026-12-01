@@ -20,6 +20,8 @@ const {
   noReplace,
 } = require('./export-queue-files.cjs');
 
+const { canDecodeVideo } = require('./export-encoding.cjs');
+
 const maxPlanBytes = 64 * 1024 * 1024;
 function outputStem(plan, stamp, selection) {
   const label = plan.subproject?.name
@@ -43,6 +45,7 @@ function createExportQueue(
     relocate,
     remember = async () => {},
     publish = noReplace,
+    decodeVideo = canDecodeVideo,
     confirmOutput,
     identifyDirectory = directoryIdentity,
   } = {},
@@ -224,11 +227,11 @@ function createExportQueue(
       if (error.code !== 'ENOTEMPTY' && error.code !== 'EEXIST') throw error;
     });
   }
-  async function matches(file, digest) {
+  async function matches(file, digest, signal) {
     const info = await fs.lstat(file).catch(absent);
-    return Boolean(info?.isFile() && info.size === digest.size && equal(await fingerprint(file), digest));
+    return Boolean(info?.isFile() && info.size === digest.size && equal(await fingerprint(file, signal), digest));
   }
-  async function verifiedRename(batch, item) {
+  async function verifiedRename(batch, item, signal) {
     const names = await json(renameFile(batch.id, item.id), 4096).catch(absent);
     for (const name of Array.isArray(names) ? names : []) {
       if (
@@ -236,7 +239,7 @@ function createExportQueue(
         path.basename(name) === name &&
         !/[<>:"/\\|?*\x00-\x1f]/.test(name) &&
         path.extname(name).toLowerCase() === '.' + item.extension &&
-        (await matches(path.join(batch.directory, name), item.digest))
+        (await matches(path.join(batch.directory, name), item.digest, signal))
       ) return name;
     }
     return null;
@@ -248,18 +251,18 @@ function createExportQueue(
     name: path.basename(output(batch, item)),
     path: output(batch, item),
     ...item.renderInfo,
+    ...(item.retainedOutput && { retainedOutput: true }),
   });
   // Only called inside the single publication writer, including recovery.
-  async function settle(batch, item, { interactive = false } = {}) {
+  async function settle(batch, item, signal) {
     if (item.status === 'done' || item.status === 'pending') return;
-    if (interactive) await checkDestination(batch);
+    await checkDestination(batch);
     const directory = work(batch, item),
       media = path.join(directory, 'encoded.' + item.extension);
     if (item.status === 'staged') {
       while (item.suffix <= 10000) {
         const destination = output(batch, item);
-        if (item.reserved && (await matches(destination, item.digest))) break;
-        if (!interactive) return;
+        if (item.reserved && (await matches(destination, item.digest, signal))) break;
         if (await fs.lstat(destination).catch(absent)) {
           item.suffix++;
           item.reserved = false;
@@ -267,7 +270,7 @@ function createExportQueue(
           continue;
         }
         await stage(directory, item, false);
-        if (!(await matches(media, item.digest))) throw Error(queueMessages.invalidStaging);
+        if (!(await matches(media, item.digest, signal))) throw Error(queueMessages.invalidStaging);
         item.reserved = true;
         await save(batch);
         try {
@@ -300,18 +303,18 @@ function createExportQueue(
       item.status = 'published';
       await save(batch);
     }
-    if (!(await matches(output(batch, item), item.digest))) {
-      const renamed = await verifiedRename(batch, item);
+    if (!(await matches(output(batch, item), item.digest, signal))) {
+      const renamed = await verifiedRename(batch, item, signal);
       if (renamed) {
         item.renamedName = renamed;
         await save(batch);
-        return settle(batch, item, { interactive });
+        return settle(batch, item, signal);
       }
       item.status = 'staged';
       item.recorded = false;
       delete item.renamedName;
       await save(batch);
-      return settle(batch, item, { interactive });
+      return settle(batch, item, signal);
     }
     if (!item.recorded) {
       try {
@@ -336,7 +339,7 @@ function createExportQueue(
       throw Error(queueMessages.outputReplaced);
     }
   }
-  async function confirmDestination(batch, initial) {
+  async function confirmDestination(batch, initial, signal) {
     if (!batch.identity.needsMarker || batch.volumeProof) return true;
     if (!initial) {
       if (!confirmOutput) throw Error(queueMessages.outputReplaced);
@@ -351,8 +354,8 @@ function createExportQueue(
         // Weak-ID servers may report new mount metadata after reconnecting.
         // The explicit grant and every previously completed file must agree.
         for (const item of batch.items.filter(row => row.status === 'done')) {
-          if (await matches(output(batch, item), item.digest)) continue;
-          const renamed = await verifiedRename(batch, item);
+          if (await matches(output(batch, item), item.digest, signal)) continue;
+          const renamed = await verifiedRename(batch, item, signal);
           if (!renamed) throw Error(queueMessages.outputReplaced);
           item.renamedName = renamed;
         }
@@ -363,7 +366,7 @@ function createExportQueue(
     confirmed.add(batch);
     return true;
   }
-  async function migrateStaging(batch) {
+  async function migrateStaging(batch, signal) {
     for (const item of batch.items) {
       const old = legacyWork(batch, item);
       const exists = await fs.lstat(old).catch(absent);
@@ -375,16 +378,16 @@ function createExportQueue(
       }
       if (['staged', 'published'].includes(item.status)) {
         const delivered = (item.reserved || item.status === 'published') &&
-          (await matches(output(batch, item), item.digest) || await verifiedRename(batch, item));
+          (await matches(output(batch, item), item.digest, signal) || await verifiedRename(batch, item, signal));
         const name = 'encoded.' + item.extension;
         const privateFile = path.join(work(batch, item), name);
-        if (!delivered && !(await matches(privateFile, item.digest))) {
+        if (!delivered && !(await matches(privateFile, item.digest, signal))) {
           const previous = path.join(old, name);
-          if (exists && await matches(previous, item.digest)) {
+          if (exists && await matches(previous, item.digest, signal)) {
             await stage(work(batch, item), item, true);
             await fs.rm(privateFile, { force: true });
             await fs.copyFile(previous, privateFile, fs.constants.COPYFILE_EXCL);
-            if (!(await matches(privateFile, item.digest))) throw Error(queueMessages.copyIncomplete);
+            if (!(await matches(privateFile, item.digest, signal))) throw Error(queueMessages.copyIncomplete);
           } else {
             // v1 interrupted before a complete render could be recovered.
             item.status = 'pending';
@@ -407,10 +410,50 @@ function createExportQueue(
     batch.version = 2;
     await save(batch);
   }
-  async function reconcile(batch, interactive) {
+  // Check every surviving copy against the journal before accepting a completed
+  // item. A hash only proves decodability after these exact bytes have decoded.
+  async function recoverVideo(batch, item, signal) {
+    let delivered = (item.reserved || item.status !== 'staged') && await matches(output(batch, item), item.digest, signal);
+    if (!delivered) {
+      const renamed = await verifiedRename(batch, item, signal);
+      if (renamed) {
+        item.renamedName = renamed;
+        delivered = true;
+        await save(batch);
+      }
+    }
+    const privateFile = path.join(work(batch, item), 'encoded.mp4');
+    if (!delivered && await fs.lstat(work(batch, item)).catch(absent)) await stage(work(batch, item), item, false);
+    const candidate = delivered ? output(batch, item) : privateFile;
+    if ((delivered || await matches(privateFile, item.digest, signal)) && item.digest.size > 0 &&
+        (item.decodedSha256 === item.digest.sha256 || await decodeVideo(candidate, signal))) {
+      if (item.decodedSha256 !== item.digest.sha256) {
+        item.decodedSha256 = item.digest.sha256;
+        await save(batch);
+      }
+      if (delivered || item.status === 'staged') return;
+      item.status = 'staged';
+    } else {
+      item.status = 'pending';
+      item.verifyRemake = true;
+      delete item.digest;
+      delete item.decodedSha256;
+    }
+    // A different file at the old public name may belong to the user. Publication
+    // will pick a free name, and the same history entry will follow the remake.
+    if (await fs.lstat(output(batch, item)).catch(absent)) item.retainedOutput = true;
+    delete item.renamedName;
+    item.reserved = false;
+    item.recorded = false;
+    await save(batch);
+  }
+  async function reconcile(batch, interactive, signal, verified) {
+    // Listing reads only the private journal, except for cleaning a v2 transfer
+    // whose lease was interrupted. The user starts all media checks with Resume.
+    if (!interactive && (batch.version === 1 || !batch.items.some(item => item.transferring))) return;
     await checkDestination(batch);
-    if (batch.version === 1) await migrateStaging(batch);
-    if (batch.oldVolumeProof) {
+    if (batch.version === 1) await migrateStaging(batch, signal);
+    if (interactive && batch.oldVolumeProof) {
       if (await ownsVolumeMarker({ ...batch, volumeProof: batch.oldVolumeProof })) await fs.unlink(markerPath(batch));
       delete batch.oldVolumeProof;
       await save(batch);
@@ -423,29 +466,37 @@ function createExportQueue(
         delete item.transferring;
         await save(batch);
       }
+      if (!interactive) continue;
+      if (item.extension === 'mp4' && item.status !== 'pending') {
+        signal?.throwIfAborted();
+        await recoverVideo(batch, item, signal);
+      }
       if (item.status === 'done') {
+        verified.push(result(batch, item));
         await cleanup(work(batch, item), item);
         continue;
       }
       if (item.status === 'pending') continue;
       try {
-        await settle(batch, item, { interactive });
+        await settle(batch, item, signal);
       } catch (error) {
+        signal?.throwIfAborted();
         errors.set(item.index, error.message);
       }
+      if (['published', 'done'].includes(item.status)) verified.push(result(batch, item));
     }
     return errors;
   }
   async function run(id, { signal, onUpdate = () => {}, initial = false } = {}) {
     if (active.size) throw Error(queueMessages.running);
     active.add(id);
+    const verified = [];
     try {
       const batch = await load(id);
-      if (!(await confirmDestination(batch, initial))) {
-        const completed = batch.items.filter(i => i.status === 'done').map(i => result(batch, i));
-        return { results: completed, failures: [], cancelled: true };
+      if (!(await confirmDestination(batch, initial, signal))) {
+        return { results: verified, failures: [], cancelled: true };
       }
-      const failures = await reconcile(batch, true);
+      const failures = await reconcile(batch, true, signal, verified);
       const sources = await json(path.join(folder(id), 'sources.json'));
       const byPath = new Map(sources.map((r) => [materialPathKey(r.path), r]));
       const checked = new Map();
@@ -530,14 +581,19 @@ function createExportQueue(
               onProgress: (seconds) => progress(Math.min(0.99, seconds / plan.duration)),
             });
             const { actualEncoder, fallbackReason, normalizationNotice } = rendered;
+            if (item.verifyRemake && !await decodeVideo(temporary, signal)) throw Error(queueMessages.invalidVideo);
             const digest = await fingerprint(temporary, signal);
             signal?.throwIfAborted();
             await writer(async () => {
               item.renderInfo = { actualEncoder, fallbackReason, normalizationNotice };
               item.digest = digest;
+              if (item.verifyRemake) {
+                item.decodedSha256 = digest.sha256;
+                delete item.verifyRemake;
+              }
               item.status = 'staged';
               await save(batch);
-              await settle(batch, item, { interactive: true });
+              await settle(batch, item);
             });
           } catch (error) {
             if (!signal?.aborted) failures.set(item.index, error.message);
@@ -552,6 +608,9 @@ function createExportQueue(
         response.historyWarning = queueMessages.historyWarning;
       if (batch.items.every((i) => i.status === 'done')) await removeBatch(batch);
       return response;
+    } catch (error) {
+      if (signal?.aborted) return { results: verified, failures: [], cancelled: true };
+      throw error;
     } finally {
       active.delete(id);
     }
@@ -588,10 +647,6 @@ function createExportQueue(
             await reconcile(batch, false);
           } catch {
             batches.push(summary(batch));
-            continue;
-          }
-          if (batch.items.every((i) => i.status === 'done')) {
-            await removeBatch(batch);
             continue;
           }
         } catch (error) {

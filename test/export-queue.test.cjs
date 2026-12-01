@@ -28,6 +28,7 @@ async function fixture(t) {
   const history = await readHistory(data);
   const create = (options) =>
     createExportQueue(data, {
+      decodeVideo: async () => true, // This fixture exercises queue I/O with synthetic text.
       remember: (rows) => remember(data, history, rows),
       async render(p, file) {
         assert.ok(file.startsWith(path.join(data, 'export-queue') + path.sep));
@@ -77,6 +78,8 @@ test('after crash between publication and journal commit, reconcile output and h
   assert.equal((await q.run(id)).failures.length, 1);
   await fs.unlink(f.input);
   const restored = f.create();
+  assert.equal((await restored.list()).batches[0].id, id);
+  assert.deepEqual((await restored.run(id)).failures, []);
   assert.deepEqual((await restored.list()).batches, []);
   assert.equal(f.calls.length, 1);
   const [entry] = await readHistory(f.data);
@@ -198,6 +201,144 @@ test('failed batch removes partial renders and resumes only the failed entry', a
   assert.equal(f.calls.length, 1);
   assert.deepEqual((await fs.readdir(f.output)).sort(), resumed.results.map(r => r.name).sort());
   assert.equal(await fs.readFile(failed.results[0].path, 'utf8'), 'finished');
+});
+
+test('listing a fully journaled batch never discards it; cancelling verification preserves it for another resume', async t => {
+  const f = await fixture(t);
+  const q = f.create({ remember: async () => { throw Error('interrupted history'); } });
+  const id = await q.create([f.plan], f.output);
+  const res = await q.run(id);
+  const stateFile = path.join(f.data, 'export-queue', id, 'state.json');
+  const state = JSON.parse(await fs.readFile(stateFile));
+  state.items[0].status = 'done';
+  state.items[0].recorded = true;
+  delete state.items[0].decodedSha256; // v0.10.0 queue, before private-file decode checks
+  await fs.writeFile(stateFile, JSON.stringify(state));
+  const controller = new AbortController();
+  const check = f.create({ decodeVideo: async (_file, signal) => {
+    assert.equal(signal, controller.signal);
+    controller.abort();
+    signal.throwIfAborted();
+  } });
+  const summary = (await check.list()).batches[0];
+  assert.equal(summary.completed, 1);
+  assert.equal(controller.signal.aborted, false);
+  assert.deepEqual(await check.run(id, { signal: controller.signal }), { results: [], failures: [], cancelled: true });
+  assert.deepEqual(JSON.parse(await fs.readFile(stateFile)), state);
+  const cancelledHash = new AbortController();
+  const originalStat = fs.lstat;
+  let checks = 0, decodes = 0;
+  const stat = t.mock.method(fs, 'lstat', async (file, ...args) => {
+    // The first stat checks the journaled size; the next opens the fingerprint pass.
+    if (file === res.results[0].path && ++checks === 2) cancelledHash.abort();
+    return originalStat(file, ...args);
+  });
+  const hashCheck = f.create({ decodeVideo: async () => { decodes++; return true; } });
+  assert.equal((await hashCheck.run(id, { signal: cancelledHash.signal })).cancelled, true);
+  assert.equal(decodes, 0);
+  assert.deepEqual(JSON.parse(await fs.readFile(stateFile)), state);
+  stat.mock.restore();
+  assert.deepEqual((await f.create().run(id)).results[0].name, res.results[0].name);
+  assert.equal(f.calls.length, 1);
+});
+
+test('a failed remake stays private and retains the queue for retry', async t => {
+  const f = await fixture(t);
+  const { canDecodeVideo } = require('../src/export-encoding.cjs');
+  const q = f.create({ remember: async () => { throw Error('interrupted history'); } });
+  const id = await q.create([f.plan], f.output);
+  const first = await q.run(id);
+  const resumed = f.create({ decodeVideo: canDecodeVideo });
+  assert.match((await resumed.run(id)).failures[0].message, /完整解码/);
+  assert.deepEqual(await fs.readdir(f.output), [first.results[0].name]);
+  assert.equal((await resumed.list()).batches[0].remaining, 1);
+});
+
+test('resume cancellation reports only this run’s verified outputs and never trusts a declined volume', async t => {
+  const f = await fixture(t);
+  const options = {
+    identifyDirectory: async dir => ({ canonical: dir, key: 'weak', needsMarker: true }),
+    confirmOutput: async dir => dir,
+  };
+  const queue = f.create({ ...options, render: async (plan, file) => {
+    if (plan.stop) throw Error('interrupted');
+    await fs.writeFile(file, 'fixture');
+    return { path: file };
+  } });
+  const audio = { kind: 'audio', asset: f.plan.clips[0].asset, duration: 1 };
+  const id = await queue.create([f.plan, audio, f.plan, { ...f.plan, stop: true }], f.output,
+    { exportSettings: { ...f.config, concurrency: 1 } });
+  const first = await queue.run(id, { initial: true });
+  assert.equal(first.results.length, 3);
+  const denied = await f.create({ ...options, confirmOutput: async () => null }).run(id);
+  assert.deepEqual(denied, { results: [], failures: [], cancelled: true });
+  const file = path.join(f.data, 'export-queue', id, 'state.json');
+  const state = JSON.parse(await fs.readFile(file));
+  state.items[0].decodedSha256 = state.items[0].digest.sha256; // earlier verified bytes in this queue
+  delete state.items[2].decodedSha256;
+  await fs.writeFile(file, JSON.stringify(state));
+  const controller = new AbortController();
+  const attempt = f.create({ ...options, decodeVideo: async (_file, signal) => {
+    controller.abort();
+    signal.throwIfAborted();
+  } });
+  const cancelled = await attempt.run(id, { signal: controller.signal });
+  assert.deepEqual(cancelled.results.map(row => row.path), first.results.slice(0, 2).map(row => row.path));
+  assert.deepEqual(cancelled.failures, []);
+  assert.equal(cancelled.cancelled, true);
+  assert.equal((await f.create(options).run(id)).results.length, 4);
+});
+
+test('restart checks size and full decode, keeps valid movies and repairs history without replacing changed files', async t => {
+  const f = await fixture(t);
+  const { ffmpeg } = require('./fixtures.cjs');
+  const { canDecodeVideo } = require('../src/export-encoding.cjs');
+  const sample = path.join(f.data, 'fixture.mp4');
+  await ffmpeg(['-f', 'lavfi', '-i', 'testsrc2=s=64x64:r=30', '-t', '1', '-c:v', 'libx264',
+    '-threads', '1', '-movflags', '+faststart', sample]);
+  const whole = await fs.readFile(sample);
+  const half = whole.subarray(0, Math.floor(whole.length / 2));
+  const entries = [0, 1, 2, 3].map(testIndex => ({ ...f.plan, testIndex }));
+  const config = { ...f.config, concurrency: 1 };
+  // Reproduce an older journal that recorded even a truncated, fast-start MP4 as done.
+  const q = f.create({ render: async (plan, file) => {
+    if (plan.testIndex === 3) throw Error('interrupted');
+    await fs.writeFile(file, plan.testIndex === 2 ? half : whole);
+    return { path: file };
+  } });
+  const id = await q.create(entries, f.output, { exportSettings: config });
+  const first = await q.run(id, { initial: true });
+  assert.equal(first.results.length, 3);
+  const stateFile = path.join(f.data, 'export-queue', id, 'state.json');
+  const state = JSON.parse(await fs.readFile(stateFile));
+  for (const item of state.items) delete item.decodedSha256; // old journal
+  await fs.writeFile(stateFile, JSON.stringify(state));
+  const [good, changed, damaged] = first.results;
+  await fs.writeFile(changed.path, 'same name, foreign bytes');
+  const rerendered = [];
+  let inspected = 0;
+  const resumed = f.create({ decodeVideo: (file, signal) => { inspected++; return canDecodeVideo(file, signal); }, render: async (plan, file) => {
+    rerendered.push(plan.testIndex);
+    await fs.writeFile(file, whole);
+    return { path: file };
+  } });
+  const [batch] = (await resumed.list()).batches;
+  assert.deepEqual([batch.completed, batch.remaining], [3, 1]); // last journaled progress
+  assert.equal(inspected, 0);
+  const final = await resumed.run(id);
+  assert.deepEqual(final.failures, []);
+  assert.deepEqual(rerendered, [1, 2, 3]);
+  assert.equal(inspected, 4); // Two matching old outputs and two repaired private renders.
+  assert.deepEqual(final.results.map(row => Boolean(row.retainedOutput)), [false, true, true, false]);
+  assert.equal(final.results[0].path, good.path);
+  assert.equal(await fs.readFile(changed.path, 'utf8'), 'same name, foreign bytes');
+  assert.deepEqual(await fs.readFile(damaged.path), half);
+  const history = await readHistory(f.data);
+  assert.equal(history.length, 4);
+  for (const row of final.results) {
+    assert.equal(history.find(entry => entry.entryId === row.entryId).path, row.path);
+    assert.deepEqual(await fs.readFile(row.path), whole);
+  }
 });
 
 test(

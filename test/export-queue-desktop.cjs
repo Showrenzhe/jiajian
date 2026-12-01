@@ -21,7 +21,7 @@ app.commandLine.appendSwitch('force-device-scale-factor', '1');
 app.setVersion(require('../package.json').version);
 const temporaryParent = realpathSync(os.tmpdir());
 const phase = process.env.JIAJIAN_EXPORT_PHASE;
-if (phase && !['start', 'resume'].includes(phase)) throw Error('未知的导出验收步骤。');
+if (phase && !['start', 'crash', 'resume'].includes(phase)) throw Error('未知的导出验收步骤。');
 const root = phase
   ? process.env.JIAJIAN_EXPORT_TEST_ROOT
   : mkdtempSync(path.join(temporaryParent, 'jiajian-export-desktop-'));
@@ -74,6 +74,17 @@ async function seedDraft(root) {
 
 async function scenario(root, phase) {
   const output = path.join(root, '成片');
+  if (phase === 'crash') {
+    require('node:test').mock.method(require('../src/media.cjs'), 'renderExportFile', async (_plan, file) => {
+      const { name } = JSON.parse(await fs.readFile(path.join(root, 'first.json'), 'utf8'));
+      const bytes = await fs.readFile(path.join(output, name));
+      await fs.writeFile(file, bytes.subarray(0, Math.floor(bytes.length / 2)), { flag: 'wx' });
+      // The parent terminates this Electron process while a real MP4 prefix is
+      // in its owned work directory. No JS cleanup or queue shutdown can run.
+      process.send({ partial: true });
+      await new Promise(() => {});
+    });
+  }
   const win = await launchDesktop({
     show: false,
     dataDirectory: path.join(root, 'profile'),
@@ -225,8 +236,24 @@ async function scenario(root, phase) {
     await fs.writeFile(path.join(root, 'first.json'), JSON.stringify({ name: first[0], hash: await hash(first[0]) }));
     await click('#export-settings-entry');
     await wait('document.querySelector("#export-queue-list button")?.checkVisibility()');
-    assert.match(await read('document.querySelector("#export-queue-list").textContent'), /已完成 1 \/ 2/);
+    assert.match(await read('document.querySelector("#export-queue-list").textContent'), /上次已完成 1 \/ 2 条，继续时复核/);
+    if (process.env.JIAJIAN_EXPORT_EVIDENCE) {
+      for (const theme of ['light', 'dark']) {
+        nativeTheme.themeSource = theme;
+        await wait('document.documentElement.dataset.theme===' + JSON.stringify(theme) +
+          ' && !document.documentElement.hasAttribute("data-theme-changing")');
+        const screenshot = await win.capturePage();
+        assert.deepEqual(screenshot.getSize(), { width: 1366, height: 768 });
+        await fs.writeFile(path.join(process.env.JIAJIAN_EXPORT_EVIDENCE, 'resume-' + theme + '.png'), screenshot.toPNG());
+      }
+    }
     await click('#export-settings-close');
+  } else if (phase === 'crash') {
+    await wait('!document.querySelector("#export-recovery-entry").hidden');
+    await click('#export-recovery-entry');
+    await wait('document.querySelector("#export-queue-list button:enabled")?.checkVisibility()');
+    await click('#export-queue-list button');
+    await new Promise(() => {});
   } else {
     await wait('!document.querySelector("#export-recovery-entry").hidden');
     await click('#app-settings');
@@ -267,6 +294,7 @@ async function scenario(root, phase) {
     await read(
       'Promise.allSettled(document.querySelector("#export-settings-dialog").getAnimations().map(a=>a.finished)).then(()=>true)',
     );
+    assert.match(await read('document.querySelector("#export-queue-list").textContent'), /已完成 1 \/ 2/);
     await click('#export-queue-list button');
     await wait('!operation && document.querySelector("#export-settings-status").textContent.includes("导出完成")');
     assert.match(await read('document.querySelector("#export-resume-results").textContent'), /软件 x264/);
@@ -317,6 +345,7 @@ async function scenario(root, phase) {
     await click('#export-settings-close');
     await wait('document.querySelectorAll("#history-list li").length===2');
   }
+  process.send({ completed: phase });
   win.destroy();
 }
 
@@ -325,17 +354,26 @@ async function run() {
   try {
     await fs.mkdir(path.join(root, '成片'));
     await seedDraft(root);
-    for (const phase of ['start', 'resume']) {
+    for (const phase of ['start', 'crash', 'resume']) {
       await new Promise((resolve, reject) => {
         const child = spawn(process.execPath, [__filename], {
           env: { ...process.env, JIAJIAN_EXPORT_PHASE: phase, JIAJIAN_EXPORT_TEST_ROOT: root },
-          stdio: 'inherit',
+          stdio: ['ignore', 'inherit', 'inherit', 'ipc'],
           windowsHide: true,
         });
-        child.once('error', reject);
-        child.once('exit', (code) =>
-          code === 0 ? resolve() : reject(Error('导出桌面验收 ' + phase + ' 退出码 ' + code)),
-        );
+        let killedWhileWriting = false, completed = false;
+        const deadline = setTimeout(() => child.kill('SIGKILL'), 120000);
+        child.once('message', message => {
+          if (phase === 'crash' && message?.partial === true) killedWhileWriting = child.kill('SIGKILL');
+          else completed = message?.completed === phase;
+        });
+        child.once('error', error => { clearTimeout(deadline); reject(error); });
+        child.once('exit', (code, signal) => {
+          clearTimeout(deadline);
+          const ok = phase === 'crash' ? killedWhileWriting && (signal === 'SIGKILL' || code !== 0) : completed && code === 0;
+          if (ok) resolve();
+          else reject(Error('导出桌面验收 ' + phase + ' 退出码 ' + code));
+        });
       });
     }
   } finally {

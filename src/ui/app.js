@@ -3949,6 +3949,7 @@ function renderResults({ results, failures }, complete, target = $('#results')) 
     row.append(item.name, button);
     if (encoderLabels[item.actualEncoder]) row.append(' · ' + encoderLabels[item.actualEncoder]);
     if (fallbackLabels[item.fallbackReason]) row.append(' · ' + fallbackLabels[item.fallbackReason]);
+    if (item.retainedOutput) row.append(' · ' + window.editorMessages.exportUi.retainedOutput);
     if (item.normalizationNotice==='peak-only') row.append(' · '+mixLabels.peakOnly);
     return row;
   });

@@ -200,7 +200,8 @@ async function checkOutput(file, stage, kind, hdrOutput) {
 for (const kind of ['vfr', 'rotate90', 'rotate270', 'silent', 'exif', 'pq', 'hlg']) {
   test('规范化导入、分镜、生成预览和导出 ' + kind, async (t) => {
     const reason = await missingEncoder(kind);
-    if (reason) return t.skip(reason);
+    if (transfers[kind]) assert.ok(!reason, reason);
+    else if (reason) return t.skip(reason);
     const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'jiajian-normalize-'));
     t.after(() => fs.rm(directory, { recursive: true, force: true }));
     const file = await normalizationFixture(directory, kind);
@@ -211,6 +212,7 @@ for (const kind of ['vfr', 'rotate90', 'rotate270', 'silent', 'exif', 'pq', 'hlg
       const filters = await ffmpeg(['-filters']);
       const names = new Set(filters.toString().trim().split(/\r?\n/).map((line) => line.trim().split(/\s+/)[1]));
       canToneMap = names.has('zscale') && names.has('tonemap');
+      assert.ok(canToneMap, 'HDR 回归需要包含 zscale 和 tonemap 的 FFmpeg，请准备仓库固定的工具包。');
       assert.equal(await supportsHdrToneMap(), canToneMap, '转换能力应与当前 FFmpeg 滤镜表一致');
     }
     const modes = transfers[kind] ? [undefined, 'preserve'] : [undefined];
@@ -228,7 +230,7 @@ for (const kind of ['vfr', 'rotate90', 'rotate270', 'silent', 'exif', 'pq', 'hlg
 
 test('保持 HDR 的混合工程将 SDR 与 HLG 画面转换到首个 HDR 分镜的 PQ 曲线', async (t) => {
   const reason = await missingEncoder('pq');
-  if (reason) return t.skip(reason);
+  assert.ok(!reason, reason);
   const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'jiajian-mixed-hdr-'));
   t.after(() => fs.rm(directory, { recursive: true, force: true }));
   const ids = ['silent', 'pq', 'hlg'];
