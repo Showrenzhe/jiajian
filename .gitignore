@@ -7,6 +7,8 @@
 .env.*
 !.env.example
 *.pem
+*.jjlicense
+发证记录.csv
 *.key
 /runtime/
 /tools/ffmpeg*/
