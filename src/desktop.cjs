@@ -194,6 +194,12 @@ async function launchDesktop({
   }
   await app.whenReady();
 
+  const store = require('./license-store.cjs').createLicenseStore({
+    userData: app.getPath('userData'), runData: dataDirectory, isPackaged: app.isPackaged,
+  });
+  const licenseGate = require('./license-gate.cjs').createLicenseGate({ store, dialogs, show, workbenchPage: page });
+  if (!await licenseGate.start()) { app.quit(); return null; }
+
   const catalog = new Map();
   const voiceSamples = new Map();
   const lookupByPath = new Map();
@@ -669,6 +675,7 @@ async function launchDesktop({
       backgroundThrottling: show, offscreen: !show,
     },
   });
+  licenseGate.attach(win);
   const firstPaint = show && new Promise((resolve) => win.once('ready-to-show', resolve));
   const allowPlayerFullscreen = (contents, permission, details) =>
     permission === 'fullscreen' && !win.isDestroyed() && contents === win.webContents
@@ -771,6 +778,9 @@ async function launchDesktop({
   const whileSavingForUpdate = new Set(['workbench:create-draft', 'workbench:save-draft',
     'workbench:complete-draft-close', 'workbench:get-update']);
   const pendingSettingsWrites = new Set();
+  const draftRecovery = new Set(['workbench:create-draft', 'workbench:save-draft', 'workbench:quick-save-project',
+    'workbench:draft-close-ready', 'workbench:await-cut-close-decision', 'workbench:complete-draft-close', 'workbench:cancel']);
+  const exportCommands = new Set(['workbench:export', 'workbench:resume-export-queue', 'workbench:scene-split', 'workbench:render-preview']);
 
   function handle(channel, action) {
     ipcMain.handle(channel, async (event, value) => {
@@ -779,6 +789,8 @@ async function launchDesktop({
       }
       try {
         if (updateLocked && !whileSavingForUpdate.has(channel)) throw new Error('正在保存草稿并准备更新。');
+        if (exportCommands.has(channel)) await licenseGate.beforeExport();
+        else if (!draftRecovery.has(channel)) licenseGate.requireWorkspace();
         return { ok: true, value: await action(value) };
       } catch (error) {
         return { ok: false, error: error.message };
@@ -1949,6 +1961,7 @@ async function launchDesktop({
       exportDiagnostic = { phase: 'preflight', count: plans.length };
       const options=exportSettings(value?.exportOptions,await exportQueue.getSettings());
       const frozen=plans.map(plan=>applyExportPreset(plan,options.preset));
+      await licenseGate.beforeExport();
       const id=await exportQueue.create(frozen,selection.filePaths[0],{exportSettings:options,indices:chosen?.indices,
         batchRandom:renderConfig?.batchRandom,signal});
       exportDiagnostic.phase='encoding';
@@ -2021,6 +2034,7 @@ async function launchDesktop({
     await firstPaint;
     if (!win.isDestroyed()) win.show();
   }
+  licenseGate.ready();
   return win;
 }
 

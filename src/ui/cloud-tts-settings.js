@@ -96,6 +96,7 @@ window.videoSpeedControls = (() => {
   const breeze = 'breezeblue';
   const breezeEndpoint = 'https://api.breeze.blue/';
   const seedAudioEndpoint = 'https://openspeech.bytedance.com/api/v3/tts/create';
+  const licenseText = window.editorMessages.license;
   const fixedAddress = (provider) => provider === breeze ? breezeEndpoint : provider === seedAudio ? seedAudioEndpoint : '';
   const markup = `
     <dialog id="cloud-settings-dialog" class="cloud-settings-dialog" aria-labelledby="cloud-settings-title">
@@ -134,6 +135,16 @@ window.videoSpeedControls = (() => {
           </fieldset>
           <button type="button" id="update-settings-entry">软件更新与通道</button>
           <button type="button" id="app-export-settings" aria-haspopup="dialog">导出设置与队列</button>
+          <details id="license-settings" hidden>
+            <summary>${licenseText.info}</summary>
+            <dl hidden>
+              <dt>${licenseText.employee}</dt><dd id="license-employee"></dd>
+              <dt>${licenseText.expires}</dt><dd id="license-expiry"></dd>
+              <dt>${licenseText.remaining}</dt><dd id="license-remaining"></dd>
+            </dl>
+            <button type="button" id="license-reimport">${licenseText.reimport}</button>
+            <p id="license-settings-status" class="cloud-settings-muted" role="status"></p>
+          </details>
           <details id="performance-settings" hidden>
             <summary>性能与代理</summary>
             <fieldset id="performance-options" aria-label="性能与代理设置" disabled>
@@ -232,6 +243,40 @@ window.videoSpeedControls = (() => {
     const clearKey = $('clear-key');
     const perf = id => container.querySelector('#performance-' + id);
     let session;
+
+    const licenseSettings = container.querySelector('#license-settings');
+    const licenseFields = licenseSettings.querySelector('dl');
+    const licenseImport = container.querySelector('#license-reimport');
+    const licenseStatus = container.querySelector('#license-settings-status');
+    async function updateLicense(renew) {
+      const state = session;
+      if (!state?.showAppearance || state.licenseBusy) return;
+      state.licenseBusy = true;
+      licenseImport.disabled = true;
+      try {
+        const result = renew ? await window.workbench.importLicense() : await window.workbench.getLicenseStatus();
+        if (session !== state || !result) return;
+        if (result.ok) {
+          container.querySelector('#license-employee').textContent = result.employeeId;
+          container.querySelector('#license-expiry').textContent = result.expiresAt;
+          container.querySelector('#license-remaining').textContent = licenseText.days(result.daysLeft);
+          licenseFields.hidden = false;
+          licenseStatus.textContent = renew ? licenseText.imported : '';
+        } else {
+          if (!renew) licenseFields.hidden = true;
+          licenseStatus.textContent = licenseText.reasons[result.reason];
+        }
+      } catch {
+        if (session === state) licenseStatus.textContent = licenseText.reasons['storage-error'];
+      } finally {
+        if (session === state) {
+          state.licenseBusy = false;
+          licenseImport.disabled = false;
+        }
+      }
+    }
+    licenseSettings.addEventListener('toggle', () => { if (licenseSettings.open) void updateLicense(false); });
+    licenseImport.onclick = () => updateLicense(true);
 
     function showPerformance(data) {
       if (typeof data.softwareRendering === 'boolean') perf('software').checked = data.softwareRendering;
@@ -341,6 +386,11 @@ window.videoSpeedControls = (() => {
       const state = { showAppearance, loading: true, ready: false, provider: breeze, selection: breeze, gatewayAddress: '', baseUrl: breezeEndpoint, hasApiKey: false };
       session = state;
       appearance.hidden = !showAppearance;
+      licenseSettings.hidden = !showAppearance;
+      licenseSettings.open = false;
+      licenseFields.hidden = true;
+      licenseStatus.textContent = '';
+      licenseImport.disabled = false;
       container.querySelector('#app-export-settings').hidden = !showAppearance;
       speedSettings.hidden = !showAppearance;
       resetSpeedSettings();

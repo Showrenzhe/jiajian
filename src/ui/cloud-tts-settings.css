@@ -1,4 +1,11 @@
 .cloud-settings-dialog { width: min(512px, calc(100vw - 36px)); max-height: calc(100dvh - 42px); overflow: hidden; }
+.license-page { display: grid; place-items: center; }
+.license-page #license-gate { max-height: none; margin-block: 12px; }
+.license-code-row { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
+.license-code-row input { flex: 1 1 24ch; min-width: 0; min-height: 34px; padding: 6px 9px; border: 1px solid var(--hairline); background: var(--field-fill); color: var(--ink); font-family: ui-monospace, monospace; }
+#license-status:empty, #license-settings-status:empty { display: none; }
+#license-settings dl { display: grid; grid-template-columns: max-content 1fr; gap: 4px 16px; }
+#license-settings dd { margin: 0; overflow-wrap: anywhere; }
 #cloud-settings-form { display: grid; grid-template-rows: auto minmax(0, 1fr) auto; max-height: calc(100dvh - 43px); }
 .cloud-settings-heading { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 24px 26px 16px; }
 .cloud-settings-body { display: grid; gap: 19px; min-height: 0; padding: 3px 26px 21px; overflow: auto; overscroll-behavior: contain; }
@@ -15,7 +22,7 @@
 .cloud-settings-actions { display: flex; justify-content: flex-end; gap: 7px; padding: 12px 26px 15px; border-top: 1px solid var(--hairline); }
 .cloud-settings-breeze-tools { display: flex; gap: 8px; flex-wrap: wrap; }
 #performance-settings { padding-bottom: 15px; border-bottom: 1px solid var(--hairline); }
-#performance-settings summary { cursor: pointer; font-size: 15px; font-weight: 600; }
+:is(#license-settings, #performance-settings) summary { cursor: pointer; font-size: 15px; font-weight: 600; }
 #performance-options { display: grid; gap: 12px; margin: 0; padding: 14px 0 0; border: none; min-width: 0; }
 #performance-options .cloud-settings-check { margin: 0; }
 #performance-options > .cloud-settings-muted { margin-top: -8px; }

@@ -33,6 +33,8 @@ function onBeforeDraftClose(callback) {
 }
 
 contextBridge.exposeInMainWorld('workbench', {
+  getLicenseStatus: () => invoke('license:status'),
+  importLicense: () => invoke('license:import'),
   getUpdate: () => invoke('workbench:get-update'),
   checkUpdate: () => invoke('workbench:check-update'),
   downloadUpdate: () => invoke('workbench:download-update'),
