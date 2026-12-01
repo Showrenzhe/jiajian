@@ -51,7 +51,7 @@ async function seedDraft(root) {
         ['red', 'blue', 'still'].map((id) => ({ id, start: 0, end: 0.5 })),
         [{ id: 'green', start: 0, end: 0.5 }],
       ],
-      fps: 24,
+      fps: 60,
       ratio: '16:9',
       resolution: 720,
       fit: 'fit',
@@ -161,7 +161,15 @@ async function scenario(root, phase) {
     await click('#export-settings-entry');
     await wait('!document.querySelector("#export-preferences").disabled');
     assert.equal(await read('document.querySelector("#export-preset").value'), 'project');
-    assert.match(await read('document.querySelector("#export-output-format").textContent'), /1280 × 720 · 24 fps/);
+    const options = await read('[...document.querySelector("#export-preset").options].map(o => [o.value, o.text])');
+    assert.deepEqual(options, [
+      ['project', '沿用工程 · 保持工程帧率'],
+      ['portrait1080', '竖屏 1080p · 30 帧/秒'],
+      ['landscape1080', '横屏 1080p · 30 帧/秒'],
+      ['landscape4k', '横屏 4K · 30 帧/秒'],
+      ['square1080', '方形 1080p · 30 帧/秒'],
+    ]);
+    assert.match(await read('document.querySelector("#export-output-format").textContent'), /1280 × 720 · 60 帧\/秒/);
     await click('#export-preset');
     await wc.debugger.sendCommand('Input.dispatchKeyEvent', {
       type: 'rawKeyDown',
@@ -183,6 +191,7 @@ async function scenario(root, phase) {
         windowsVirtualKeyCode: 13,
       });
     await wait('document.querySelector("#export-preset").value==="square1080"');
+    assert.match(await read('document.querySelector("#export-output-format").textContent'), /1080 × 1080 · 30 帧\/秒/);
     await click('#export-concurrency');
     await read('document.querySelector("#export-concurrency").select()');
     await wc.debugger.sendCommand('Input.insertText', { text: '1' });
