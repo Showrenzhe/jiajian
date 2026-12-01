@@ -6,7 +6,7 @@
   const musicMix = typeof module === 'object' && module.exports ? require('./music-mix.js') : window.musicMix;
   const captionLayout = typeof module === 'object' && module.exports ? require('./caption-layout.js') : window.captionLayout;
   const waveformSource = typeof module === 'object' && module.exports ? require('./waveform.js').waveformSource : window.waveformSource;
-  const { candidateVideoLanes, pictureSpan, videoLaneCells, pictureCutWindows, soloLaneSequence, joinedVideoSequence, videoGroupLeaders, usesPlacedVideoSource, placedVideoSpeed, sampleVideoRate, shouldRetimeVideo } = typeof module === 'object' && module.exports ? require('./track-tools.js') : window;
+  const { candidateVideoLanes, pictureSpan, videoLaneCells, pictureCutWindows, placedLaneSequence, joinedVideoSequence, videoGroupLeaders, usesPlacedVideoSource, placedVideoSpeed, sampleVideoRate, shouldRetimeVideo } = typeof module === 'object' && module.exports ? require('./track-tools.js') : window;
   const controls = typeof module === 'object' && module.exports ? require('./track-controls.js') : window.trackControls;
 
   function eligiblePictures(shot,state,lanes=candidateVideoLanes(shot)) {
@@ -357,8 +357,8 @@
       const selected=chosen(shot,focus,s);
       const voicePriority=s.priority==='voice' && (s.segmented ? voiceRows[i]>=0 : Boolean(whole?.asset));
       const lanes=candidateVideoLanes(shot), timed=aligned?.[i];
-      const soloSequence=soloLaneSequence(shot,selected,s.trackControls,span);
-      const joined=soloSequence.length ? soloSequence : joinedVideoSequence(shot,selected);
+      const placedSequence=placedLaneSequence(shot,selected,span);
+      const joined=placedSequence.length ? placedSequence : joinedVideoSequence(shot,selected);
       const sequence=joined.length ? joined : [selected];
       // An eye toggle changes only the picture. Keep the chosen candidate's
       // audio and shot clock, and reveal visible lanes in their actual windows.
@@ -371,7 +371,7 @@
         // still play through their stored windows, as in the export plan.
         const beyondVoice=aligned && !timed && !s.segmented && s.priority==='voice';
         const heldWindow=clip?.videoWindow!==undefined && (timed?.outputDuration ?? span)<clip.videoWindow-1e-7;
-        const hold=clip?.videoFit==='hold' || soloSequence.length>0 || heldWindow ||
+        const hold=clip?.videoFit==='hold' || placedSequence.includes(clip) || heldWindow ||
           (beyondVoice && (clip?.videoGroup || clip?.videoGaps?.length || clip?.videoWindow!==undefined));
         const placedSource=hold || usesPlacedVideoSource(clip,voicePriority);
         const pictureAt=clip?.videoStart ?? at;
