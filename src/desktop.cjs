@@ -1817,7 +1817,7 @@ async function launchDesktop({
   }
 
   const exportQueue=createExportQueue(dataDirectory,{
-    appVersion:app.getVersion(),render:require('./media.cjs').renderExportFile,
+    render:require('./media.cjs').renderExportFile,
     origin(asset) {
       const source=planAssetOrigin(asset);
       return source ? {root:source.root,kind:source.kind,folder:source.depth>0} : null;
@@ -1843,10 +1843,9 @@ async function launchDesktop({
       if(isSharedMaterialPath(file))await rememberMaterialGrant(sharedFileGrantDirectory,file);
       return {path:file,kind:record.kind,origin:{root:file,kind:record.kind,folder:false}};
     },
-    async chooseSidecar(destination) {
-      const picked=await dialogs.showSaveDialog(win,{title:queueMessages.saveSidecarTitle,defaultPath:destination.replace(/\.json$/i,'-2.json'),
-        filters:[{name:'JSON',extensions:['json']}]});
-      return picked.canceled?null:picked.filePath;
+    async confirmOutput(directory) {
+      const picked=await dialogs.showOpenDialog(win,{title:queueMessages.verifyOutput,defaultPath:directory,properties:['openDirectory']});
+      return picked.canceled ? null : picked.filePaths[0];
     },
     async remember(files) {
       for(const file of files)published.add(file.path);

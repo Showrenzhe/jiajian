@@ -22,25 +22,15 @@ async function fixture(t) {
     fps: 30,
     duration: 1,
     clips: [{ asset: { path: input, kind: 'video' } }],
-    manifestChoice: {
-      seed: 'abcd'.repeat(8),
-      algorithm: 1,
-      shots: [{ shot: 1, candidate: 2, mirror: true, private: 'redacted' }],
-      music: 1,
-      wholeNarration: 2,
-      subtitleTracks: [1, 2],
-      subtitleStyle: 1,
-      private: input,
-    },
   };
   const calls = [];
-  const config = { preset: 'project', encoder: 'libx264', sidecar: true, concurrency: 8 };
+  const config = { preset: 'project', encoder: 'libx264', concurrency: 8 };
   const history = await readHistory(data);
   const create = (options) =>
     createExportQueue(data, {
-      appVersion: '0.9.0-test',
       remember: (rows) => remember(data, history, rows),
       async render(p, file) {
+        assert.ok(file.startsWith(path.join(data, 'export-queue') + path.sep));
         calls.push(file);
         await fs.writeFile(file, 'encoded ' + (p.testIndex ?? 0));
         return { path: file, actualEncoder: 'libx264' };
@@ -50,24 +40,22 @@ async function fixture(t) {
   return { data, input, output, plan, calls, config, create };
 }
 
-test('publishes a frozen selected variant, only whitelisted sidecar fields, clears private state', async (t) => {
+test('publishes only the frozen selected video, ignores legacy settings and clears private state', async (t) => {
   const f = await fixture(t),
     q = f.create();
   assert.deepEqual(await q.getSettings(), {
     ...f.config,
     concurrency: Math.max(1, Math.floor(os.availableParallelism() / 2)),
   });
-  await q.saveSettings({ ...f.config, sidecar: false });
-  assert.equal((await f.create().getSettings()).sidecar, false);
+  await fs.writeFile(path.join(f.data, 'export-settings.json'), JSON.stringify({ ...f.config, sidecar: true }));
+  assert.deepEqual(await f.create().getSettings(), f.config);
+  assert.deepEqual(await q.saveSettings({ ...f.config, sidecar: 'obsolete' }), f.config);
   await assert.rejects(q.saveSettings({ concurrency: 0 }));
   const id = await q.create([f.plan], f.output, { exportSettings: f.config, indices: [99] });
   const result = await q.run(id);
   assert.deepEqual(result.failures, []);
   assert.match(result.results[0].name, /-100\.mp4$/);
-  const sidecar = await fs.readFile(result.results[0].path.replace(/\.mp4$/, '.json'), 'utf8');
-  assert.equal(JSON.parse(sidecar).seed, f.plan.manifestChoice.seed);
-  assert.equal(JSON.parse(sidecar).candidates[0].candidate, 2);
-  assert.ok(!sidecar.includes('redacted') && !sidecar.includes(f.input));
+  assert.deepEqual(await fs.readdir(f.output), [result.results[0].name]);
   assert.equal((await readHistory(f.data))[0].entryId, result.results[0].entryId);
   assert.deepEqual((await q.list()).batches, []);
   assert.deepEqual(await fs.readdir(path.join(f.data, 'export-queue')), []);
@@ -89,14 +77,11 @@ test('after crash between publication and journal commit, reconcile output and h
   assert.equal((await q.run(id)).failures.length, 1);
   await fs.unlink(f.input);
   const restored = f.create();
-  assert.equal((await restored.list()).batches[0].remaining, 1);
-  assert.equal((await fs.readdir(f.output)).filter((f) => f.endsWith('.json')).length, 0);
-  assert.equal((await readHistory(f.data)).length, 1);
-  assert.equal((await restored.run(id)).results.length, 1);
+  assert.deepEqual((await restored.list()).batches, []);
   assert.equal(f.calls.length, 1);
-  assert.equal((await readHistory(f.data)).length, 1);
-  assert.equal((await fs.readdir(f.output)).filter((f) => f.endsWith('.mp4')).length, 1);
-  assert.equal((await fs.readdir(f.output)).filter((f) => f.endsWith('.json')).length, 1);
+  const [entry] = await readHistory(f.data);
+  assert.ok(entry);
+  assert.deepEqual(await fs.readdir(f.output), [entry.name]);
 });
 
 test('overlapping input, cancellation, double resume and same-volume worker limit', async (t) => {
@@ -122,7 +107,7 @@ test('overlapping input, cancellation, double resume and same-volume worker limi
     },
   });
   const plans = Array.from({ length: 5 }, (_, testIndex) => ({ ...f.plan, testIndex }));
-  const id = await q.create(plans, f.output, { exportSettings: { ...f.config, sidecar: false } });
+  const id = await q.create(plans, f.output, { exportSettings: f.config });
   const first = q.run(id, {
     signal: controller.signal,
     onUpdate: ({ results }) => {
@@ -135,12 +120,13 @@ test('overlapping input, cancellation, double resume and same-volume worker limi
   assert.equal(interrupted.cancelled, true);
   assert.equal(peak, 2);
   assert.equal(started, 2);
+  assert.deepEqual(await fs.readdir(f.output), [interrupted.results[0].name]);
   const original = interrupted.results[0].path;
   const resumed = await f.create().run(id);
   assert.equal(await fs.readFile(original, 'utf8'), 'encoded 0');
   assert.equal(resumed.results.length, 5);
   assert.equal(f.calls.length, 4);
-  assert.equal((await fs.readdir(f.output)).filter((f) => f.endsWith('.json')).length, 0);
+  assert.deepEqual((await fs.readdir(f.output)).sort(), resumed.results.map((row) => row.name).sort());
 });
 
 test('relocation checks authorization and content including nested LUT, refuses same-named change', async (t) => {
@@ -165,30 +151,53 @@ test('relocation checks authorization and content including nested LUT, refuses 
   assert.ok(registrations.some((r) => r.origin?.folder && r.origin.root === path.dirname(f.input)));
 });
 
-test('preserves foreign media and sidecar, including a sidecar created between publish steps', async (t) => {
+test('concurrent naming conflicts preserve foreign files and existing JSON never reserves a media name', async (t) => {
   const f = await fixture(t);
-  const chosen = path.join(f.output, '另存.json');
   let raced = false;
   const q = f.create({
     async publish(source, target) {
-      await fs.link(source, target);
-      if (!raced && target.endsWith('.mp4')) {
+      if (!raced) {
         raced = true;
-        await fs.writeFile(target.replace(/\.mp4$/, '.json'), 'foreign');
+        await fs.writeFile(target, 'foreign winner', { flag: 'wx' });
       }
+      await fs.link(source, target);
     },
-    chooseSidecar: () => chosen,
   });
   const id = await q.create([f.plan], f.output, { exportSettings: f.config });
   const batch = JSON.parse(await fs.readFile(path.join(f.data, 'export-queue', id, 'state.json')));
-  const existing = path.join(f.output, batch.items[0].stem + '.mp4');
-  await fs.writeFile(existing, 'foreign movie');
+  const stem = batch.items[0].stem;
+  const existing = path.join(f.output, stem + '.mp4');
+  const userFile = path.join(f.output, stem + '-3.json');
+  await fs.writeFile(existing, 'existing movie');
+  await fs.writeFile(userFile, 'user data');
   const res = await q.run(id);
-  assert.equal(res.failures.length, 0);
-  assert.match(res.results[0].name, /-2\.mp4$/);
-  assert.equal(await fs.readFile(existing, 'utf8'), 'foreign movie');
-  assert.equal(await fs.readFile(res.results[0].path.replace(/\.mp4$/, '.json'), 'utf8'), 'foreign');
-  assert.equal(JSON.parse(await fs.readFile(chosen)).index, 0);
+  assert.deepEqual(res.failures, []);
+  assert.equal(res.results[0].name, stem + '-3.mp4');
+  assert.equal(await fs.readFile(existing, 'utf8'), 'existing movie');
+  assert.equal(await fs.readFile(path.join(f.output, stem + '-2.mp4'), 'utf8'), 'foreign winner');
+  assert.equal(await fs.readFile(userFile, 'utf8'), 'user data');
+  assert.deepEqual((await fs.readdir(f.output)).sort(), ['.mp4', '-2.mp4', '-3.mp4', '-3.json'].map(s => stem + s).sort());
+});
+
+test('failed batch removes partial renders and resumes only the failed entry', async (t) => {
+  const f = await fixture(t);
+  const q = f.create({
+    async render(plan, file) {
+      await fs.writeFile(file, 'partial');
+      if (plan.testIndex === 1) throw Error('synthetic encode failure');
+      await fs.writeFile(file, 'finished');
+      return { path: file };
+    },
+  });
+  const id = await q.create([f.plan, { ...f.plan, testIndex: 1 }], f.output, { exportSettings: f.config });
+  const failed = await q.run(id);
+  assert.deepEqual(failed.failures, [{ index: 1, message: 'synthetic encode failure' }]);
+  assert.deepEqual(await fs.readdir(f.output), [failed.results[0].name]);
+  const resumed = await f.create().run(id);
+  assert.deepEqual(resumed.failures, []);
+  assert.equal(f.calls.length, 1);
+  assert.deepEqual((await fs.readdir(f.output)).sort(), resumed.results.map(r => r.name).sort());
+  assert.equal(await fs.readFile(failed.results[0].path, 'utf8'), 'finished');
 });
 
 test(
@@ -201,7 +210,7 @@ test(
       throw Object.assign(Error('links unavailable'), { code: 'ENOTSUP' });
     };
     await assert.rejects(
-      noReplace(f.input, target, f.output, {
+      noReplace(f.input, target, () => f.output, {
         link: unsupported,
         copy: async (_, tmp) => {
           await fs.writeFile(tmp, 'partial');
@@ -211,11 +220,57 @@ test(
       /interrupted/,
     );
     assert.deepEqual(await fs.readdir(f.output), []);
-    await noReplace(f.input, target, f.output, { link: unsupported });
-    await assert.rejects(noReplace(f.input, target, f.output, { link: unsupported }), { code: 'EEXIST' });
+    await noReplace(f.input, target, () => f.output, { link: unsupported });
+    await assert.rejects(noReplace(f.input, target, () => f.output, { link: unsupported }), { code: 'EEXIST' });
     assert.equal(await fs.readFile(target, 'utf8'), 'synthetic');
   },
 );
+
+test('failed transfer workspaces are removed before resuming a staged item', { skip: process.platform !== 'win32' }, async (t) => {
+  const f = await fixture(t);
+  const noLinks = () => { throw Object.assign(Error('different volumes'), { code: 'EXDEV' }); };
+  const q = f.create({
+    publish: (src, dst, scratch) => noReplace(src, dst, scratch, {
+      link: noLinks,
+      copy: async (_, temporary) => {
+        await fs.writeFile(temporary, 'incomplete');
+        throw Error('transfer interrupted');
+      },
+    }),
+  });
+  const id = await q.create([f.plan], f.output, { exportSettings: f.config });
+  const state = JSON.parse(await fs.readFile(path.join(f.data, 'export-queue', id, 'state.json')));
+  const item = state.items[0];
+  const transfer = path.join(f.output, '.jj-transfer-' + item.proof);
+  const mkdir = fs.mkdir;
+  const full = t.mock.method(fs, 'mkdir', async (name, options) => {
+    if (name === path.join(transfer, item.proof)) throw Object.assign(Error('disk full'), { code: 'ENOSPC' });
+    return mkdir(name, options);
+  });
+  assert.match((await q.run(id)).failures[0].message, /disk full/);
+  assert.deepEqual(await fs.readdir(f.output), []);
+  full.mock.restore();
+  assert.match((await q.run(id)).failures[0].message, /transfer interrupted/);
+  assert.deepEqual(await fs.readdir(f.output), []);
+  // A process may stop before recording ownership or while the copy is in flight.
+  const stateFile = path.join(f.data, 'export-queue', id, 'state.json');
+  async function journalTransfer() {
+    const batch = JSON.parse(await fs.readFile(stateFile));
+    batch.items[0].transferring = item.id;
+    await fs.writeFile(stateFile, JSON.stringify(batch));
+  }
+  await journalTransfer();
+  await fs.mkdir(transfer);
+  await f.create().list();
+  assert.deepEqual(await fs.readdir(f.output), []);
+  await journalTransfer();
+  await fs.mkdir(path.join(transfer, item.proof), { recursive: true });
+  await fs.writeFile(path.join(transfer, 'publish-' + item.id + '.tmp'), 'incomplete');
+  const result = await f.create().run(id);
+  assert.deepEqual(result.failures, []);
+  assert.deepEqual(await fs.readdir(f.output), [result.results[0].name]);
+  assert.equal(f.calls.length, 1);
+});
 
 test('startup skips a damaged batch and never publishes staged media until the user resumes', async (t) => {
   const f = await fixture(t);
@@ -235,10 +290,7 @@ test('startup skips a damaged batch and never publishes staged media until the u
     listed.batches.map((b) => b.id),
     [id],
   );
-  assert.deepEqual(
-    (await fs.readdir(f.output)).filter((f) => f.endsWith('.mp4')),
-    [],
-  );
+  assert.deepEqual(await fs.readdir(f.output), []);
   assert.equal((await restart.run(id)).results.length, 1);
   assert.equal(f.calls.length, 1);
 });
@@ -274,40 +326,44 @@ test('keeps an offline volume visible in the queue and accepts the same plan lim
   assert.equal((await q.run(id)).results.length, 1);
 });
 
-test('renames the authenticated sidecar with the media; foreign and overwritten files stay put', async (t) => {
-  const f = await fixture(t),
-    q = f.create();
-  const exportOne = async () => {
-    const id = await q.create([f.plan], f.output, { exportSettings: f.config });
-    const { results, failures } = await q.run(id);
-    assert.deepEqual(failures, []);
-    return results[0].path;
-  };
-  const original = await exportOne();
-  const paired = original.replace(/\.mp4$/, '.json');
-  const originalJSON = await fs.readFile(paired);
-  const history = await readHistory(f.data);
-  const target = path.join(f.output, '新名字.mp4'),
-    json = target.replace(/\.mp4$/, '.json');
-  await fs.writeFile(json, 'foreign');
-  await assert.rejects(renameOutputs(f.data, history, [original], '新名字'), /已存在/);
-  assert.equal(await fs.readFile(json, 'utf8'), 'foreign');
-  assert.deepEqual(await fs.readFile(paired), originalJSON);
-  await fs.unlink(json);
-  await renameOutputs(f.data, history, [original], '新名字');
-  assert.deepEqual(await fs.readFile(json), originalJSON);
-  await assert.rejects(fs.stat(paired), { code: 'ENOENT' });
-  // Even a byte-identical replacement belongs to its new creator.
-  const foreign = path.join(f.output, 'foreign.json');
-  await fs.writeFile(foreign, originalJSON);
-  await fs.unlink(json);
-  await fs.rename(foreign, json);
-  await renameOutputs(f.data, history, [target], '再次改名');
-  assert.deepEqual(await fs.readFile(json), originalJSON);
-  await assert.rejects(fs.stat(path.join(f.output, '再次改名.json')), { code: 'ENOENT' });
+test('renaming a movie leaves all existing JSON documents in place', async (t) => {
+  const f = await fixture(t);
+  const q = f.create();
+  const id = await q.create([f.plan], f.output, { exportSettings: f.config });
+  const { results } = await q.run(id);
+  const original = results[0].path;
+  const existing = original.replace(/\.mp4$/, '.json');
+  await fs.writeFile(existing, 'previous version');
+  const destination = path.join(f.output, '新名字.json');
+  await fs.writeFile(destination, 'unrelated');
+  await renameOutputs(f.data, await readHistory(f.data), [original], '新名字');
+  assert.equal(await fs.readFile(existing, 'utf8'), 'previous version');
+  assert.equal(await fs.readFile(destination, 'utf8'), 'unrelated');
+  assert.deepEqual((await fs.readdir(f.output)).sort(), [path.basename(existing), '新名字.mp4', '新名字.json'].sort());
 });
 
-test('audio extraction uses MP3, preserves its original asset, and omits video sidecars', async (t) => {
+test('recovers the recorded rename of a published item after history persistence failed', async (t) => {
+  const f = await fixture(t);
+  const rows = await readHistory(f.data);
+  const q = f.create({
+    async remember(files) {
+      await remember(f.data, rows, files);
+      throw Error('interrupted history acknowledgement');
+    },
+  });
+  const id = await q.create([f.plan], f.output, { exportSettings: f.config });
+  const initial = await q.run(id);
+  assert.equal(initial.failures.length, 1);
+  await renameOutputs(f.data, rows, [initial.results[0].path], '新名称', q.recordRenames);
+  await fs.unlink(f.input);
+  const restored = await f.create().run(id);
+  assert.deepEqual(restored.failures, []);
+  assert.equal(restored.results[0].name, '新名称.mp4');
+  assert.deepEqual(await fs.readdir(f.output), ['新名称.mp4']);
+  assert.equal(f.calls.length, 1);
+});
+
+test('audio extraction uses MP3, preserves its original asset, and publishes only the requested audio', async (t) => {
   const f = await fixture(t);
   const { planExtraction } = require('../src/media.cjs');
   const asset = { kind: 'video', path: f.input, audioIndex: 0, duration: 2, name: '输入' };
@@ -387,37 +443,119 @@ test('simulated SMB recovery blocks a remapped or replaced destination and authe
   identity = { ...identity, key: '0-0-0', needsMarker: true };
   q = f.create(options);
   const weak = await q.create([f.plan], f.output, { exportSettings: f.config });
-  const marker = path.join(f.output, '.jj-export-volume-' + weak);
-  const token = await fs.readFile(marker);
-  await fs.writeFile(marker, 'other');
-  await assert.rejects(f.create(options).run(weak), /目录已更换/);
+  assert.deepEqual((await fs.readdir(f.output)).filter(name => !name.endsWith('.mp4')), []);
   assert.equal((await f.create(options).list()).batches[0].id, weak);
-  await fs.writeFile(marker, token);
-  assert.equal((await f.create(options).run(weak)).results.length, 1);
-  await assert.rejects(fs.stat(marker), { code: 'ENOENT' });
+  await assert.rejects(f.create(options).run(weak), /目录已更换/);
+  const denied = f.create({ ...options, confirmOutput: async () => null });
+  assert.equal((await denied.run(weak)).cancelled, true);
+  const other = f.create({
+    identifyDirectory: async dir => dir === f.output ? identity : { ...identity, canonical: 'other share' },
+    confirmOutput: async () => 'different directory',
+  });
+  await assert.rejects(other.run(weak), /目录已更换/);
+  identity = { ...identity, key: 'weak share reconnected' };
+  const grant = f.create({ ...options, confirmOutput: async dir => { assert.equal(dir, f.output); return dir; } });
+  assert.deepEqual((await grant.run(weak)).failures, []);
+  assert.equal((await fs.readdir(f.output)).every(name => name.endsWith('.mp4')), true);
 });
 
-test('a history rename before sidecar recovery uses the verified new media name without rendering again', async (t) => {
+test('a reauthorized weak share must still contain the completed video after a new mount identity', async (t) => {
   const f = await fixture(t);
-  const q = f.create({
-    publish: async (source, target) => {
-      if (target.endsWith('.json')) throw Error('sidecar interrupted');
-      await fs.link(source, target);
-    },
-  });
-  const id = await q.create([f.plan], f.output, { exportSettings: f.config });
-  const initial = await q.run(id);
-  const rows = await readHistory(f.data);
-  await renameOutputs(f.data, rows, [initial.results[0].path], '已核实的新名称', q.recordRenames);
-  // UNC rows are not restored into recent works on restart. Recovery reads
-  // only this queue's recorded basename under the already authenticated volume.
-  await fs.writeFile(path.join(f.data, 'work-history.json'), '[]');
-  const restored = f.create();
-  const resume = await restored.run(id);
-  assert.equal(resume.failures.length, 0);
-  assert.equal(resume.results[0].name, '已核实的新名称.mp4');
-  assert.deepEqual((await fs.readdir(f.output)).sort(), ['已核实的新名称.json', '已核实的新名称.mp4']);
+  let key = 'first mount';
+  const options = {
+    identifyDirectory: async dir => ({ canonical: dir, key, needsMarker: true }),
+    confirmOutput: async dir => dir,
+  };
+  const q = f.create({ ...options, render: async (plan, file) => {
+    if (plan.testIndex) throw Error('interrupted');
+    await fs.writeFile(file, 'finished');
+    return { path: file };
+  } });
+  const id = await q.create([f.plan, { ...f.plan, testIndex: 1 }], f.output, { exportSettings: f.config });
+  const first = await q.run(id, { initial: true });
+  assert.equal(first.results.length, 1);
+  const completed = first.results[0].path;
+  const original = await fs.readFile(completed);
+  key = 'new mount';
+  await fs.writeFile(completed, 'unrelated');
+  await assert.rejects(f.create(options).run(id), /目录已更换/);
+  assert.equal(await fs.readFile(completed, 'utf8'), 'unrelated');
+  await fs.writeFile(completed, original);
+  const resumed = await f.create(options).run(id);
+  assert.deepEqual(resumed.failures, []);
+  assert.deepEqual((await fs.readdir(f.output)).sort(), resumed.results.map(row => row.name).sort());
   assert.equal(f.calls.length, 1);
+});
+
+test('resumes a v1 staged entry from its owned output directory without creating companion files', async (t) => {
+  const f = await fixture(t);
+  let identity = { canonical: 'legacy share', key: 'current file-id', needsMarker: true };
+  const options = { identifyDirectory: async () => identity };
+  const q = f.create({ ...options, publish: async () => { throw Error('interrupted'); } });
+  const id = await q.create([f.plan], f.output, { exportSettings: f.config });
+  await q.run(id, { initial: true });
+  const queueDir = path.join(f.data, 'export-queue', id);
+  const stateFile = path.join(queueDir, 'state.json');
+  const batch = JSON.parse(await fs.readFile(stateFile));
+  const [item] = batch.items;
+  batch.version = 1;
+  batch.volumeProof = item.proof;
+  await fs.writeFile(path.join(f.output, '.jj-export-volume-' + id), batch.volumeProof);
+  identity = { ...identity, key: 'reconnected file-id' };
+  batch.config.sidecar = true;
+  await fs.writeFile(stateFile, JSON.stringify(batch));
+  const snapshot = path.join(queueDir, item.id + '.json');
+  const previous = JSON.parse(await fs.readFile(snapshot));
+  await fs.writeFile(snapshot, JSON.stringify({ ...previous, sidecar: { index: 0 } }));
+  const old = path.join(f.output, '.jj-export-' + id + '-' + item.id);
+  await fs.rename(path.join(queueDir, item.id), old);
+  await fs.rmdir(path.join(old, item.proof));
+  await fs.writeFile(path.join(old, 'owner'), item.proof);
+  await fs.writeFile(path.join(old, 'sidecar.json'), 'unfinished');
+  await fs.unlink(f.input);
+  const resumed = await f.create(options).run(id);
+  assert.deepEqual(resumed.failures, []);
+  assert.equal(f.calls.length, 1);
+  assert.deepEqual(await fs.readdir(f.output), [resumed.results[0].name]);
+});
+
+test('a v1 entry awaiting its companion completes from verified media without staging another copy', async t => {
+  const f = await fixture(t);
+  const q = f.create({ remember: async () => { throw Error('interrupted'); } });
+  const id = await q.create([f.plan], f.output, { exportSettings: f.config });
+  const first = await q.run(id);
+  const file = path.join(f.data, 'export-queue', id, 'state.json');
+  const batch = JSON.parse(await fs.readFile(file));
+  const [item] = batch.items;
+  const old = path.join(f.output, '.jj-export-' + id + '-' + item.id);
+  await fs.mkdir(old);
+  await fs.writeFile(path.join(old, 'owner'), item.proof);
+  await fs.link(first.results[0].path, path.join(old, 'encoded.mp4'));
+  batch.version = 1;
+  await fs.writeFile(file, JSON.stringify(batch));
+  await fs.unlink(f.input);
+  t.mock.method(fs, 'copyFile', () => { throw Error('no working space'); });
+  const restored = await f.create().run(id);
+  assert.deepEqual(restored.failures, []);
+  assert.deepEqual(await fs.readdir(f.output), [first.results[0].name]);
+  assert.equal(f.calls.length, 1);
+});
+
+test('a v1 entry with missing private and original staging is encoded again', async t => {
+  const f = await fixture(t);
+  const q = f.create({ publish: async () => { throw Error('interrupted'); } });
+  const id = await q.create([f.plan], f.output, { exportSettings: f.config });
+  await q.run(id);
+  const dir = path.join(f.data, 'export-queue', id);
+  const file = path.join(dir, 'state.json');
+  const batch = JSON.parse(await fs.readFile(file));
+  batch.version = 1;
+  await fs.writeFile(file, JSON.stringify(batch));
+  await fs.rm(path.join(dir, batch.items[0].id), { recursive: true });
+  const resumed = await f.create().run(id);
+  assert.deepEqual(resumed.failures, []);
+  assert.deepEqual(await fs.readdir(f.output), [resumed.results[0].name]);
+  assert.equal(f.calls.length, 2);
 });
 
 test(
@@ -451,18 +589,11 @@ test(
     const file = path.join(short, 'source.bin');
     await fs.writeFile(file, 'bytes');
     await checkedMaterialPath({ path: file, root: short, kind: 'video' });
-    const alternate = path.join(long, 'long-path-sidecar.json');
-    const q = f.create({
-      async publish(source, target) {
-        await fs.link(source, target);
-        if (target.endsWith('.mp4')) await fs.writeFile(target.replace(/\.mp4$/, '.json'), 'foreign');
-      },
-      chooseSidecar: () => alternate,
-    });
+    const q = f.create();
     const id = await q.create([f.plan], short, { exportSettings: f.config });
     assert.deepEqual((await q.run(id)).failures, []);
     assert.ok((await fs.readdir(long)).some((name) => name.endsWith('.mp4')));
-    assert.equal(JSON.parse(await fs.readFile(alternate, 'utf8')).index, 0);
+    assert.equal((await fs.readdir(long)).length, 3);
   },
 );
 

@@ -25,21 +25,19 @@ const defaults = {
   preset: 'project',
   encoder: 'libx264',
   concurrency: Math.max(1, Math.floor(os.availableParallelism() / 2)),
-  sidecar: true,
 };
 function settings(input = {}, base = defaults) {
   if (!input || typeof input !== 'object' || Array.isArray(input)) throw Error(queueMessages.invalidSettings);
-  const { preset, encoder, concurrency, sidecar } = { ...base, ...input };
+  const { preset, encoder, concurrency } = { ...base, ...input };
   if (
     !['project', 'portrait1080', 'landscape1080', 'landscape4k', 'square1080'].includes(preset) ||
     !['libx264', 'h264_nvenc', 'h264_qsv', 'h264_amf'].includes(encoder) ||
     !Number.isInteger(concurrency) ||
     concurrency < 1 ||
-    concurrency > Math.max(256, defaults.concurrency) ||
-    typeof sidecar !== 'boolean'
+    concurrency > Math.max(256, defaults.concurrency)
   )
     throw Error(queueMessages.invalidSettings);
-  return { preset, encoder, concurrency, sidecar };
+  return { preset, encoder, concurrency };
 }
 function serial() {
   let previous = Promise.resolve();
@@ -102,7 +100,7 @@ async function directoryIdentity(directory, io = fs) {
   if (!info.isDirectory()) throw Error(queueMessages.outputMissing);
   return { canonical, key: [info.dev, info.ino, info.birthtimeNs].map(String).join('-'), needsMarker: info.ino === 0n };
 }
-async function noReplace(source, target, copyDirectory, { link = fs.link, copy = fs.copyFile } = {}) {
+async function noReplace(source, target, getCopyDirectory, { link = fs.link, copy = fs.copyFile } = {}) {
   try {
     await link(source, target);
     return;
@@ -112,7 +110,8 @@ async function noReplace(source, target, copyDirectory, { link = fs.link, copy =
   // Windows File.Move(source,destination) is an atomic same-volume rename that
   // fails if destination exists. Node's fs.rename would replace the winner.
   if (process.platform !== 'win32') throw Error(queueMessages.unsupportedVolume);
-  const temporary = path.join(copyDirectory, 'publish-' + randomUUID() + '.tmp');
+  const token = randomUUID();
+  const temporary = path.join(await getCopyDirectory(token), 'publish-' + token + '.tmp');
   try {
     await copy(source, temporary, constants.COPYFILE_EXCL);
     if (!equal(await fingerprint(source), await fingerprint(temporary))) throw Error(queueMessages.copyIncomplete);

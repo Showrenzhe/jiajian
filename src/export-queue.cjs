@@ -3,7 +3,7 @@ const { exportQueue: queueMessages } = require('./ui/messages-zh-cn.js');
 
 const fs = require('node:fs/promises');
 const path = require('node:path');
-const { randomUUID, createHash } = require('node:crypto');
+const { randomUUID } = require('node:crypto');
 const { planAssets, estimatedBytes, checkExportSpace } = require('./export-preflight.cjs');
 const { materialPathKey } = require('./material-path.cjs');
 const {
@@ -18,7 +18,6 @@ const {
   directoryIdentity,
   canonicalDirectory,
   noReplace,
-  fileIdentity,
 } = require('./export-queue-files.cjs');
 
 const maxPlanBytes = 64 * 1024 * 1024;
@@ -35,29 +34,6 @@ function outputStem(plan, stamp, selection) {
         : queueMessages.videoPrefix;
   return prefix + '-' + stamp + '-' + String(selection + 1).padStart(2, '0');
 }
-function sidecarOf(plan, selection, batchRandom, appVersion) {
-  // The manifest travels with a video. Rebuild every nested field from numbers
-  // and fixed enums; never serialize assets, display names, subtitles or paths.
-  const n = (value) => (Number.isSafeInteger(value) && value > 0 ? value : null);
-  const choice = plan.manifestChoice ?? {};
-  const seed = choice.seed ?? batchRandom?.seed;
-  return {
-    version: appVersion,
-    index: selection,
-    seed: typeof seed === 'string' && /^[a-f0-9]{32}$/.test(seed) ? seed : null,
-    algorithm: n(choice.algorithm ?? batchRandom?.algorithm),
-    candidates: (choice.shots ?? []).map((row) => ({
-      shot: n(row.shot),
-      candidate: n(row.candidate),
-      mirror: row.mirror === true,
-      narration: n(row.narration),
-    })),
-    music: n(choice.music),
-    wholeNarration: n(choice.wholeNarration),
-    subtitleTracks: (choice.subtitleTracks ?? []).filter((v) => [1, 2, 3].includes(v)),
-    subtitleStyle: n(choice.subtitleStyle),
-  };
-}
 function createExportQueue(
   dataDirectory,
   {
@@ -66,9 +42,8 @@ function createExportQueue(
     authorize = async () => {},
     relocate,
     remember = async () => {},
-    appVersion,
     publish = noReplace,
-    chooseSidecar,
+    confirmOutput,
     identifyDirectory = directoryIdentity,
   } = {},
 ) {
@@ -76,6 +51,7 @@ function createExportQueue(
   const preference = path.join(dataDirectory, 'export-settings.json');
   const preferences = serial(),
     active = new Set();
+  const confirmed = new WeakSet();
   const folder = (id) => {
     if (!uuid.test(id)) throw Error(queueMessages.invalidBatch);
     return path.join(root, id);
@@ -104,13 +80,14 @@ function createExportQueue(
     const batch = await json(stateFile(id));
     if (
       batch.id !== id ||
-      batch.version !== 1 ||
+      ![1, 2].includes(batch.version) ||
       !Array.isArray(batch.items) ||
       batch.items.length > 1000 ||
       batch.items.some(
         (i) =>
           !uuid.test(i.id) ||
           !uuid.test(i.proof) ||
+          (i.transferring !== undefined && !uuid.test(i.transferring)) ||
           typeof i.stem !== 'string' ||
           path.basename(i.stem) !== i.stem ||
           (i.renamedName &&
@@ -127,7 +104,6 @@ function createExportQueue(
   }
   const markerPath = (batch) => path.join(batch.directory, '.jj-export-volume-' + batch.id);
   async function removeBatch(batch) {
-    if (batch.volumeProof && (await ownsVolumeMarker(batch))) await fs.unlink(markerPath(batch));
     await fs.rm(folder(batch.id), { recursive: true, force: true });
   }
   async function ownsVolumeMarker(batch) {
@@ -142,7 +118,7 @@ function createExportQueue(
     if (!plans.length || plans.length > 1000) throw Error(queueMessages.invalidCount);
     const batch = {
       id,
-      version: 1,
+      version: 2,
       createdAt: Date.now(),
       directory: path.resolve(directory),
       identity: await identifyDirectory(directory),
@@ -153,12 +129,6 @@ function createExportQueue(
     await fs.mkdir(folder(id), { mode: 0o700 });
     const sources = new Map();
     try {
-      // Some SMB servers return zero directory file IDs. Pin the selected
-      // directory using an exclusive random receipt for the lifetime of the batch.
-      if (batch.identity.needsMarker) {
-        batch.volumeProof = randomUUID();
-        await fs.writeFile(markerPath(batch), batch.volumeProof, { flag: 'wx', mode: 0o600, flush: true });
-      }
       for (const [index, plan] of plans.entries()) {
         signal?.throwIfAborted();
         const selection = indices?.[index] ?? index;
@@ -181,11 +151,9 @@ function createExportQueue(
           record.digest = await fingerprint(asset.path, signal);
           sources.set(key, record);
         }
-        const sidecar =
-          config.sidecar && plan.kind === 'montage' ? sidecarOf(plan, selection, batchRandom, appVersion) : null;
         await writeJSON(
           planFile(id, item),
-          { plan, sidecar, selection, seed: batchRandom?.seed, algorithm: batchRandom?.algorithm },
+          { plan, selection, seed: batchRandom?.seed, algorithm: batchRandom?.algorithm },
           maxPlanBytes,
         );
         batch.items.push(item);
@@ -203,41 +171,75 @@ function createExportQueue(
       batch.directory,
       item.renamedName ?? item.stem + (item.suffix === 1 ? '' : '-' + item.suffix) + '.' + item.extension,
     );
-  const work = (batch, item) => path.join(batch.directory, '.jj-export-' + batch.id + '-' + item.id);
-  async function stage(batch, item, createNew) {
-    const directory = work(batch, item),
-      marker = path.join(directory, 'owner');
+  const work = (batch, item) => path.join(folder(batch.id), item.id);
+  const legacyWork = (batch, item) => path.join(batch.directory, '.jj-export-' + batch.id + '-' + item.id);
+  const transfer = (batch, item) => path.join(batch.directory, '.jj-transfer-' + item.proof);
+  async function stage(directory, item, createNew) {
+    const marker = path.join(directory, item.proof);
     if (createNew) {
-      try {
-        await fs.mkdir(directory, { mode: 0o700 });
-        await fs.writeFile(marker, item.proof, { flag: 'wx', mode: 0o600 });
-      } catch (error) {
+      const created = await fs.mkdir(directory, { mode: 0o700 }).then(() => true, error => {
         if (error.code !== 'EEXIST') throw error;
+        return false;
+      });
+      if (created) {
+        try {
+          // mkdir commits the whole token in one operation, even on a full volume.
+          await fs.mkdir(marker, { mode: 0o700 });
+        } catch (error) {
+          await fs.rmdir(directory).catch(() => {}); // Only an empty, newly created directory.
+          throw error;
+        }
       }
     }
+    if (!(await fs.lstat(directory)).isDirectory()) throw Error(queueMessages.invalidOwner);
     await canonicalDirectory(directory);
-    if (
-      !(await fs.lstat(directory)).isDirectory() ||
-      !(await fs.lstat(marker)).isFile() ||
-      (await fs.readFile(marker, 'utf8')) !== item.proof
-    )
-      throw Error(queueMessages.invalidOwner);
+    if (!(await fs.lstat(marker).catch(absent))?.isDirectory()) throw Error(queueMessages.invalidOwner);
     return directory;
   }
-  async function cleanup(batch, item) {
-    let directory;
+  async function cleanup(directory, item, transferToken) {
     try {
-      directory = await stage(batch, item, false);
+      await stage(directory, item, false);
     } catch (error) {
       if (error.code === 'ENOENT') return;
+      // A crash may fall between creating a directory and adding its owner token.
+      // Only private work or a journaled transfer can reach here. rmdir refuses
+      // to remove any unverified contents, including links and foreign files.
+      if (error.message === queueMessages.invalidOwner && (await fs.lstat(directory)).isDirectory()) {
+        await canonicalDirectory(directory);
+        if (!(await fs.readdir(directory)).length) {
+          await fs.rmdir(directory);
+          return;
+        }
+      }
       throw error;
     }
-    await fs.rm(directory, { recursive: true, force: true });
+    if (!transferToken) {
+      await fs.rm(directory, { recursive: true, force: true });
+      return;
+    }
+    // Only the two names leased for this copy belong to us on the public volume.
+    await fs.rm(path.join(directory, 'publish-' + transferToken + '.tmp'), { force: true });
+    await fs.rmdir(path.join(directory, item.proof));
+    await fs.rmdir(directory).catch(error => {
+      if (error.code !== 'ENOTEMPTY' && error.code !== 'EEXIST') throw error;
+    });
   }
-  const targetJson = (file) => file.replace(/\.(?:mp3|mp4)$/i, '.json');
   async function matches(file, digest) {
     const info = await fs.lstat(file).catch(absent);
     return Boolean(info?.isFile() && info.size === digest.size && equal(await fingerprint(file), digest));
+  }
+  async function verifiedRename(batch, item) {
+    const names = await json(renameFile(batch.id, item.id), 4096).catch(absent);
+    for (const name of Array.isArray(names) ? names : []) {
+      if (
+        typeof name === 'string' &&
+        path.basename(name) === name &&
+        !/[<>:"/\\|?*\x00-\x1f]/.test(name) &&
+        path.extname(name).toLowerCase() === '.' + item.extension &&
+        (await matches(path.join(batch.directory, name), item.digest))
+      ) return name;
+    }
+    return null;
   }
   const result = (batch, item) => ({
     index: item.index,
@@ -253,27 +255,39 @@ function createExportQueue(
     if (interactive) await checkDestination(batch);
     const directory = work(batch, item),
       media = path.join(directory, 'encoded.' + item.extension);
-    const intent = await json(planFile(batch.id, item), maxPlanBytes);
     if (item.status === 'staged') {
       while (item.suffix <= 10000) {
         const destination = output(batch, item);
         if (item.reserved && (await matches(destination, item.digest))) break;
         if (!interactive) return;
-        const occupied =
-          (await fs.lstat(destination).catch(absent)) ||
-          (intent.sidecar && (await fs.lstat(targetJson(destination)).catch(absent)));
-        if (occupied) {
+        if (await fs.lstat(destination).catch(absent)) {
           item.suffix++;
           item.reserved = false;
           await save(batch);
           continue;
         }
-        await stage(batch, item, false);
+        await stage(directory, item, false);
         if (!(await matches(media, item.digest))) throw Error(queueMessages.invalidStaging);
         item.reserved = true;
         await save(batch);
         try {
-          await publish(media, destination, directory);
+          const scratch = transfer(batch, item);
+          let copying = false;
+          try {
+            await publish(media, destination, async token => {
+              if (await fs.lstat(scratch).catch(absent)) throw Error(queueMessages.invalidOwner);
+              item.transferring = token;
+              await save(batch);
+              copying = true;
+              return stage(scratch, item, true);
+            });
+          } finally {
+            if (copying) {
+              await cleanup(scratch, item, item.transferring);
+              delete item.transferring;
+              await save(batch);
+            }
+          }
           break;
         } catch (error) {
           if (error.code !== 'EEXIST') throw error;
@@ -287,19 +301,11 @@ function createExportQueue(
       await save(batch);
     }
     if (!(await matches(output(batch, item), item.digest))) {
-      const names = await json(renameFile(batch.id, item.id), 4096).catch(absent);
-      for (const name of Array.isArray(names) ? names : []) {
-        if (
-          typeof name === 'string' &&
-          path.basename(name) === name &&
-          !/[<>:"/\\|?*\x00-\x1f]/.test(name) &&
-          path.extname(name).toLowerCase() === '.' + item.extension &&
-          (await matches(path.join(batch.directory, name), item.digest))
-        ) {
-          item.renamedName = name;
-          await save(batch);
-          return settle(batch, item, { interactive });
-        }
+      const renamed = await verifiedRename(batch, item);
+      if (renamed) {
+        item.renamedName = renamed;
+        await save(batch);
+        return settle(batch, item, { interactive });
       }
       item.status = 'staged';
       item.recorded = false;
@@ -316,74 +322,109 @@ function createExportQueue(
       item.recorded = true;
       await save(batch);
     }
-    if (intent.sidecar) {
-      const sidecar = { ...intent.sidecar, encoder: item.renderInfo?.actualEncoder };
-      const temporary = path.join(directory, 'sidecar.json');
-      const bytes = Buffer.from(JSON.stringify(sidecar));
-      const digest = { size: bytes.length, sha256: createHash('sha256').update(bytes).digest('hex') };
-      let destination = item.sidecarName
-        ? path.join(batch.directory, item.sidecarName)
-        : targetJson(output(batch, item));
-      if (item.sidecarName && path.basename(item.sidecarName) !== item.sidecarName)
-        throw Error(queueMessages.invalidSidecarName);
-      if (!interactive && !(await matches(destination, digest))) return;
-      while (!(await matches(destination, digest))) {
-        await stage(batch, item, true);
-        await writeJSON(temporary, sidecar);
-        try {
-          await publish(temporary, destination, directory);
-          item.sidecarIdentity = await fileIdentity(destination);
-          await save(batch);
-          break;
-        } catch (error) {
-          if (error.code !== 'EEXIST') throw error;
-          if (await matches(destination, digest)) break;
-          if (!interactive || !chooseSidecar) throw Error(queueMessages.sidecarExists);
-          const next = await chooseSidecar(destination);
-          if (
-            !next ||
-            path.extname(next).toLowerCase() !== '.json' ||
-            !(await sameDestination(batch, path.dirname(next)))
-          )
-            throw Error(queueMessages.sidecarDirectory);
-          item.sidecarName = path.basename(next);
-          destination = path.join(batch.directory, item.sidecarName);
-          await save(batch);
+    item.status = 'done';
+    await save(batch);
+    await cleanup(work(batch, item), item);
+  }
+  async function checkDestination(batch) {
+    const current = await identifyDirectory(batch.directory);
+    if (current.canonical !== batch.identity.canonical) throw Error(queueMessages.outputReplaced);
+    if (batch.volumeProof) {
+      if (!(await ownsVolumeMarker(batch))) throw Error(queueMessages.outputReplaced);
+      batch.identity = current;
+    } else if (current.key !== batch.identity.key || (current.needsMarker && !confirmed.has(batch))) {
+      throw Error(queueMessages.outputReplaced);
+    }
+  }
+  async function confirmDestination(batch, initial) {
+    if (!batch.identity.needsMarker || batch.volumeProof) return true;
+    if (!initial) {
+      if (!confirmOutput) throw Error(queueMessages.outputReplaced);
+      const selected = await confirmOutput(batch.directory);
+      if (!selected) return false;
+      const granted = await identifyDirectory(selected);
+      const current = await identifyDirectory(batch.directory);
+      if (granted.canonical !== batch.identity.canonical ||
+          granted.canonical !== current.canonical || granted.key !== current.key)
+        throw Error(queueMessages.outputReplaced);
+      if (current.key !== batch.identity.key) {
+        // Weak-ID servers may report new mount metadata after reconnecting.
+        // The explicit grant and every previously completed file must agree.
+        for (const item of batch.items.filter(row => row.status === 'done')) {
+          if (await matches(output(batch, item), item.digest)) continue;
+          const renamed = await verifiedRename(batch, item);
+          if (!renamed) throw Error(queueMessages.outputReplaced);
+          item.renamedName = renamed;
         }
+        batch.identity = current;
+        await save(batch);
       }
-      // A byte-identical third-party JSON is never claimed for renaming.
-      if (destination === targetJson(output(batch, item))) {
-        const identity = await fileIdentity(destination);
-        const sourceIdentity = await fileIdentity(temporary).catch(absent);
-        if (identity && (item.sidecarIdentity === identity || sourceIdentity === identity)) {
-          try {
-            await remember([{ ...result(batch, item), pairedSidecar: { ...digest, identity } }]);
-          } catch {
-            throw Error(queueMessages.historyWarning);
+    }
+    confirmed.add(batch);
+    return true;
+  }
+  async function migrateStaging(batch) {
+    for (const item of batch.items) {
+      const old = legacyWork(batch, item);
+      const exists = await fs.lstat(old).catch(absent);
+      if (exists) {
+        const legacyMarker = path.join(old, 'owner');
+        await canonicalDirectory(old);
+        if (!exists.isDirectory() || !(await fs.lstat(legacyMarker)).isFile() ||
+            (await fs.readFile(legacyMarker, 'utf8')) !== item.proof) throw Error(queueMessages.invalidOwner);
+      }
+      if (['staged', 'published'].includes(item.status)) {
+        const delivered = (item.reserved || item.status === 'published') &&
+          (await matches(output(batch, item), item.digest) || await verifiedRename(batch, item));
+        const name = 'encoded.' + item.extension;
+        const privateFile = path.join(work(batch, item), name);
+        if (!delivered && !(await matches(privateFile, item.digest))) {
+          const previous = path.join(old, name);
+          if (exists && await matches(previous, item.digest)) {
+            await stage(work(batch, item), item, true);
+            await fs.rm(privateFile, { force: true });
+            await fs.copyFile(previous, privateFile, fs.constants.COPYFILE_EXCL);
+            if (!(await matches(privateFile, item.digest))) throw Error(queueMessages.copyIncomplete);
+          } else {
+            // v1 interrupted before a complete render could be recovered.
+            item.status = 'pending';
+            item.reserved = false;
+            item.recorded = false;
+            delete item.renamedName;
+            await save(batch);
           }
         }
       }
+      if (exists) await fs.rm(old, { recursive: true, force: true });
     }
-    item.status = 'done';
+    if (batch.volumeProof) {
+      // Journal before unlinking. A restart can finish removing only the
+      // original v1 receipt, after the user confirms the destination again.
+      batch.oldVolumeProof = batch.volumeProof;
+      delete batch.volumeProof;
+      confirmed.add(batch);
+    }
+    batch.version = 2;
     await save(batch);
-    await cleanup(batch, item);
-  }
-  async function sameDestination(batch, directory) {
-    const current = await identifyDirectory(directory);
-    return (
-      current.canonical === batch.identity.canonical &&
-      (batch.volumeProof ? await ownsVolumeMarker({ ...batch, directory }) : current.key === batch.identity.key)
-    );
-  }
-  async function checkDestination(batch) {
-    if (!(await sameDestination(batch, batch.directory))) throw Error(queueMessages.outputReplaced);
   }
   async function reconcile(batch, interactive) {
     await checkDestination(batch);
+    if (batch.version === 1) await migrateStaging(batch);
+    if (batch.oldVolumeProof) {
+      if (await ownsVolumeMarker({ ...batch, volumeProof: batch.oldVolumeProof })) await fs.unlink(markerPath(batch));
+      delete batch.oldVolumeProof;
+      await save(batch);
+    }
     const errors = new Map();
     for (const item of batch.items) {
+      // A killed cross-volume copy can leave an owned transfer directory.
+      if (item.transferring) {
+        await cleanup(transfer(batch, item), item, item.transferring);
+        delete item.transferring;
+        await save(batch);
+      }
       if (item.status === 'done') {
-        await cleanup(batch, item);
+        await cleanup(work(batch, item), item);
         continue;
       }
       if (item.status === 'pending') continue;
@@ -399,8 +440,12 @@ function createExportQueue(
     if (active.size) throw Error(queueMessages.running);
     active.add(id);
     try {
-      const batch = await load(id),
-        failures = await reconcile(batch, true);
+      const batch = await load(id);
+      if (!(await confirmDestination(batch, initial))) {
+        const completed = batch.items.filter(i => i.status === 'done').map(i => result(batch, i));
+        return { results: completed, failures: [], cancelled: true };
+      }
+      const failures = await reconcile(batch, true);
       const sources = await json(path.join(folder(id), 'sources.json'));
       const byPath = new Map(sources.map((r) => [materialPathKey(r.path), r]));
       const checked = new Map();
@@ -439,6 +484,7 @@ function createExportQueue(
           batch.directory,
           pending.map((item) => item.estimatedBytes),
           concurrency,
+          folder(id),
         );
       const sourceGate = serial();
       async function loadPlan(item) {
@@ -475,8 +521,8 @@ function createExportQueue(
           try {
             progress(0);
             const plan = await loadPlan(item);
-            await cleanup(batch, item);
-            const directory = await stage(batch, item, true);
+            await cleanup(work(batch, item), item);
+            const directory = await stage(work(batch, item), item, true);
             const temporary = path.join(directory, 'encoded.' + item.extension);
             const rendered = await render(plan, temporary, {
               encoder: batch.config.encoder,
@@ -495,7 +541,7 @@ function createExportQueue(
             });
           } catch (error) {
             if (!signal?.aborted) failures.set(item.index, error.message);
-            if (item.status === 'pending') await cleanup(batch, item);
+            if (item.status === 'pending') await cleanup(work(batch, item), item);
           }
           progress(1);
         }
@@ -560,4 +606,4 @@ function createExportQueue(
   }
   return { create, run, list, recordRenames, getSettings, saveSettings };
 }
-module.exports = { createExportQueue, settings, sidecarOf };
+module.exports = { createExportQueue, settings };

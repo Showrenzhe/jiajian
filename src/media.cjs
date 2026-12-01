@@ -737,7 +737,6 @@ function completeDisplacedShots(clips, sourceShots, indices, placementClocks, fp
 
 function planMontage(config, catalog, random = undefined, batchLimit = maxMontageBatch, measuredPauses = undefined) {
   const batchSettings = batchVariations.normalizeSettings(config?.batchRandom);
-  const recordedSeed = config?.batchRandom || !random ? batchSettings : null;
   random ??= batchVariations.planningRandom(batchSettings, config?.subprojects?.active);
   const checkLayerAsset = (id, kind) => {
     const expected = kind === 'sound' ? ['audio'] : kind === 'lut' ? ['lut'] : kind === 'sticker' ? ['image'] : ['image', 'video'];
@@ -1089,14 +1088,12 @@ function planMontage(config, catalog, random = undefined, batchLimit = maxMontag
     } : undefined;
     let voiceSubtitles=subtitleStyle?.enabled === false || (!segmented && !visible('caption'+wholeTrackIndex)) ? null :
       generatedSubtitleTrack({segmented,clips,narration,caption:subtitles ?? caption,duration:audioDuration,narrationSpeed,voiceStart,narrationMap,display,measuredPauses,collect});
-    const subtitleTracks = voiceSubtitles ? [1] : [];
     if (timelineCaptions && subtitleStyle?.enabled !== false && visible('pasted-captions')) {
       const end=Math.round(duration*1000);
       const clipped=timelineCaptions.cues.filter(cue=>cue.start<end).map(cue=>({...cue,end:Math.min(cue.end,end),
         ...(cue.words && {words:narrationTrim.mapCaptionWords(cue.words,ms=>ms,cue.start,end)})}));
       const pasted=display ? display(clipped) : clipped;
       if (!display) collect(pasted);
-      if (pasted.length) subtitleTracks.push(3);
       if(pasted.length) voiceSubtitles={name:voiceSubtitles?.name ?? timelineCaptions.name,
         cues:[...(voiceSubtitles?.cues ?? []),...pasted].sort((a,b)=>a.start-b.start)};
     }
@@ -1119,17 +1116,11 @@ function planMontage(config, catalog, random = undefined, batchLimit = maxMontag
     rawGroups = rawCaptionGroups.videoSubtitles;
     if (!display) collect(mappedVideo);
     const videoCues=display ? display(mappedVideo) : mappedVideo.map(({exportClock,...cue})=>cue);
-    if (videoCues.length) subtitleTracks.push(2);
     const cover = selectCover(coverSettings,catalog,duration,config.fps,random);
     const musicIndex=musicRows[indices.at(-1)];
     const voiceId=wholeTrackIndex?config.extraWholeTracks?.[wholeTrackIndex-1]?.narrationId:config.narrationId;
     return {
       kind: 'montage', clips, size, fps: config.fps, fit: config.fit, backgroundColor,
-      manifestChoice:{seed:recordedSeed?.seed ?? null,algorithm:recordedSeed?.algorithm ?? null,
-        shots:scenes.map(({clip,index})=>({shot:index+1,candidate:clip.batchSlot+1,mirror:Boolean(clip.mirror),
-          narration:clip.narration ? clip.narrationRow+1 : null})),
-        music:musicIndex===undefined ? null : musicIndex+1,wholeNarration:narration ? wholeTrackIndex+1 : null,
-        subtitleTracks,subtitleStyle:subtitleTracks.length ? 1 : null},
       ...((voiceSubtitles || videoCues.length) && {rawCaptionGroups}),
       ...(anchorIndex && {voiceAnchorIndex:anchorIndex}), ...(musicStartIndex>0 && {musicAnchorIndex:musicStartIndex}),
       ...(config.hdrMode === 'preserve' && {hdrMode: 'preserve'}),

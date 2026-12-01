@@ -1,6 +1,7 @@
 'use strict';
 const fs = require('node:fs/promises');
 const path = require('node:path');
+const { randomUUID } = require('node:crypto');
 
 function estimatedBytes(plan) {
   // H.264 CRF output varies with motion and detail. Use a resolution / fps
@@ -41,18 +42,26 @@ async function checkExportDirectory(directory, plans, signal, concurrency = 1) {
   await checkExportSpace(directory,plans.map(estimatedBytes),concurrency);
 }
 
-async function checkExportSpace(directory, sizes, concurrency) {
-  let probe;
+async function checkExportSpace(directory, sizes, concurrency, workingDirectory = directory) {
+  // W_OK does not check Windows ACLs. Probe file creation before encoding.
+  const probe = path.join(directory, '.jj-check-' + randomUUID());
+  const { O_WRONLY, O_CREAT, O_EXCL, UV_FS_O_TEMPORARY } = fs.constants;
+  const autoDelete = process.platform === 'win32' ? UV_FS_O_TEMPORARY : 0;
+  const handle = await fs.open(probe, O_WRONLY | O_CREAT | O_EXCL | autoDelete, 0o600)
+    .catch(() => { throw Error('输出目录不可写，请选择其他目录。'); });
   try {
-    probe = await fs.mkdtemp(path.join(directory, '.jj-check-'));
-    await fs.writeFile(path.join(probe, 'write'), '1');
-  } catch {
-    throw Error('输出目录不可写，请选择其他目录。');
+    if (!autoDelete) await fs.unlink(probe);
   } finally {
-    if (probe) await fs.rm(probe, { recursive: true, force: true });
+    await handle.close();
   }
-  const temp = sizes.sort((a,b) => b-a).slice(0, concurrency);
-  const required = [...sizes, ...temp].reduce((sum, n) => sum + n, 0);
+  const outputs = sizes.reduce((total, size) => total + size, 0);
+  const working = sizes.toSorted((a,b) => b-a).slice(0, concurrency).reduce((total, size) => total + size, 0);
+  const sameVolume = (await fs.stat(directory, { bigint: true })).dev ===
+    (await fs.stat(workingDirectory, { bigint: true })).dev;
+  await requireSpace(directory, outputs + (sameVolume ? working : 0));
+  if (!sameVolume) await requireSpace(workingDirectory, working);
+}
+async function requireSpace(directory, required) {
   const stats = await fs.statfs(directory, { bigint: true });
   const free = Number(stats.bavail * stats.bsize);
   if (free < required)

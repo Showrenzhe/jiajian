@@ -22,3 +22,18 @@ test('导出预检列出选中组合的离线画面和口播，操作后保留�
   await assert.rejects(checkExportDirectory(clip.asset.path, [plan]), /目录不可写/);
   await assert.rejects(checkExportDirectory(root, [{ ...plan, duration: 1e15 }]), /剩余/);
 });
+
+test('Windows closes the writable-volume probe if the process stops before cleanup', { skip: process.platform !== 'win32' }, async t => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'jj-export-probe-'));
+  t.after(() => fs.rm(root, { recursive: true, force: true }));
+  const script = `
+    const fs = require('node:fs/promises');
+    const open = fs.open;
+    fs.open = async (...args) => { await open(...args); process.exit(51); };
+    require(process.argv[1]).checkExportSpace(process.argv[2], [100], 1);
+  `;
+  const child = require('node:child_process').spawnSync(process.execPath,
+    ['-e', script, require.resolve('../src/export-preflight.cjs'), root], { windowsHide: true });
+  assert.equal(child.status, 51, child.stderr?.toString());
+  assert.deepEqual(await fs.readdir(root), []);
+});

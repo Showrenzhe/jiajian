@@ -44,11 +44,6 @@ test('presets use original adjacent cuts, nested clocks and unchanged chosen sou
   assert.equal(updated.musicMix.normalizeLufs, -14);
   assert.equal(applyExportPreset(updated, { preset: 'portrait1080' }), updated);
   assert.equal(applyExportPreset(plan), plan);
-  assert.equal(updated.manifestChoice, plan.manifestChoice);
-  assert.deepEqual(
-    updated.manifestChoice.shots.map((s) => s.candidate),
-    [1, 1],
-  );
   assert.throws(() => applyExportPreset(plan, 'wrong'), /预设/);
 });
 
