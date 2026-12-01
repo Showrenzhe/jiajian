@@ -23,12 +23,22 @@
 - 已安装内部离线版 0.9.0 的同事，请保存草稿并退出佳剪，从公开发布页下载 `Jiajian-Setup-0.9.0-x64.exe`，手动覆盖安装一次。重开后从「最近草稿」继续编辑，后续版本可在应用内更新。[0.9.0 发布页](https://github.com/Showrenzhe/jiajian/releases/tag/v0.9.0)
 - 从离线 ZIP 换用安装版时，先备份并迁移旧程序旁的 `run-data`。[从离线 ZIP 迁移](migration.md#从离线-zip-迁移)
 
+## 关于代码签名
+
+当前佳剪 Windows 安装包没有代码签名，Windows 无法通过签名确认发布者身份，首次安装可能出现「Windows 已保护你的电脑」的蓝色提示。内部同事在确认版本来自佳剪官方发布页、校验码相符且单位允许安装后，可点「更多信息 → 仍要运行」。对外发放或接入联网激活前，应重新评估是否申请代码签名。
+
+采用下述流程发布的版本会附带 `SHA256SUMS.txt`。从同一版本的官方发布页取得清单和安装包，在下载目录运行下面的命令，把示例文件名换成实际文件名。找到清单中同名安装包的那一行，核对全部 64 位，忽略大小写。匹配表示下载内容与该清单记录的一致。若来源无法确认、清单缺失或校验不符，请先联系负责人。[同事首次安装指南](install-guide.md)
+
+```powershell
+Get-FileHash -Algorithm SHA256 -LiteralPath '.\Jiajian-Setup-版本号-x64.exe' | Select-Object -ExpandProperty Hash
+```
+
 ## 构建与发布
 
-1. 在发布 PR 中核对 `package.json` 的版本及 `release-notes/v版本.md` 的更新说明，等 Windows 检查通过并合入 main。
+1. 在发布 PR 中核对 `package.json` 的版本及 `release-notes/v版本.md` 的更新说明，填写「自检结论」和「给负责人的结论」，等 Windows 检查通过并合入 main。
 2. 在已合入 main 的发布提交上创建并推送对应标签，例如 `v0.9.0`。Actions 检查版本和提交，安装依赖，校验 FFmpeg 与许可，运行单元和更新测试，再生成并核对安装包。
-3. 发布作业创建 GitHub Release 草稿，仅上传 Windows x64 安装包、同名 `.blockmap` 和对应通道的 YAML 清单。三份附件的 SHA-256 与构建目录相符、发布正文与应用更新说明一致后，草稿转为公开版本。
-4. 若上传中断，在 Actions 的「发布佳剪 Windows 版本」中选择同一标签重跑。脚本会续用草稿，发现额外附件时停止并要求核对。已公开的同版本重跑只复查发布记录。
+3. 发布作业为 Windows x64 安装包、同名 `.blockmap` 和对应通道的 YAML 清单生成 `SHA256SUMS.txt`。草稿上传这三份文件及校验清单，共四份附件。全部附件的 SHA-256 与构建目录相符、发布正文与应用更新说明一致后，草稿转为公开版本。
+4. 若上传中断，在 Actions 的「发布佳剪 Windows 版本」中选择同一标签重跑。脚本会续用草稿，发现额外附件时停止并要求核对。已公开的同版本重跑只复查发布记录。历史标签沿用该标签首次发布时的附件规则。
 
 在 Windows 上可用 Node.js 24、Visual Studio C++ 构建工具和 Windows SDK 本地复核产物。若需自定义输出目录，在构建命令末尾追加 `"-c.directories.output=目录绝对路径"`，运行校验前再将 `$env:JIAJIAN_DIST_DIR` 设为同一目录。
 
@@ -42,6 +52,8 @@ $version = (Get-Content package.json -Raw | ConvertFrom-Json).version
 node scripts/release-notes.cjs "v$version" "$env:TEMP/jiajian-notes.md"
 npm run dist:win -- "-c.releaseInfo.releaseNotesFile=$env:TEMP/jiajian-notes.md"
 node scripts/verify-release.cjs "$env:TEMP/jiajian-notes.md"
+$dist = if ($env:JIAJIAN_DIST_DIR) { $env:JIAJIAN_DIST_DIR } else { 'dist' }
+./scripts/release-assets.ps1 -Version $version -Dist $dist -WriteChecksums
 ```
 
 ## 升级验收

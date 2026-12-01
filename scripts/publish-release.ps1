@@ -10,12 +10,10 @@ $tagCommit = git rev-parse "refs/tags/$Tag^{commit}"
 if ($headCommit -cne $tagCommit) { throw '发布工作树与标签提交不一致。' }
 $body = (Get-Content -Raw -Encoding utf8 -LiteralPath $Notes).Replace("`r`n","`n").Trim()
 if (!$body) { throw '更新说明为空。' }
-$setup = "Jiajian-Setup-$version-x64.exe"
 $preview = $version.Contains('-preview.')
-$manifest = if ($preview) { 'preview.yml' } else { 'latest.yml' }
 $releaseFlag = if ($preview) { '--prerelease' } else { '--prerelease=false' }
 $latestFlag = if ($preview) { '--latest=false' } else { '--latest' }
-$names = @($setup, "$setup.blockmap", $manifest)
+$names = @(& "$PSScriptRoot/release-assets.ps1" -Version $version)
 $assets = @($names | ForEach-Object { (Get-Item -LiteralPath (Join-Path 'dist' $_)).FullName })
 
 function Get-Release {

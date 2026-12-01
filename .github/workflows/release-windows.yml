@@ -61,6 +61,10 @@ jobs:
         run: npm run dist:win -- "-c.releaseInfo.releaseNotesFile=$env:RUNNER_TEMP/release-notes.md"
       - name: 核对安装包、更新说明与离线引擎
         run: node scripts/verify-release.cjs "$env:RUNNER_TEMP/release-notes.md"
+      - name: 生成发布附件的 SHA256SUMS.txt
+        # 手动重跑会检出原标签；旧标签沿用当时的发布脚本和附件。
+        if: hashFiles('scripts/release-assets.ps1') != ''
+        run: ./scripts/release-assets.ps1 -Version ($env:RELEASE_TAG.Substring(1)) -WriteChecksums
       - name: 上传到草稿，校验全部附件后发布
         env:
           GH_TOKEN: ${{ github.token }}

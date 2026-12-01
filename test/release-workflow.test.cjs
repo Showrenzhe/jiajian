@@ -98,13 +98,15 @@ test('标签触发 Windows 构建，安装包通过校验后发布到 GitHub 草
   assert.equal(checkout.with['persist-credentials'], false);
   const commands = steps.map(step => step.run || '').join('\n');
   const sequence = ['merge-base --is-ancestor', 'npm ci', 'release-notes.cjs', 'prepare-release-tools.ps1',
-    'npm test', 'npm run test:updates', './test/release-publish.test.ps1', 'npm run dist:win', 'verify-release.cjs', 'publish-release.ps1 -Tag'];
+    'npm test', 'npm run test:updates', './test/release-publish.test.ps1', 'npm run dist:win', 'verify-release.cjs',
+    'release-assets.ps1 -Version ($env:RELEASE_TAG.Substring(1)) -WriteChecksums', 'publish-release.ps1 -Tag'];
   let last = -1;
   for (const command of sequence) {
     const current = commands.indexOf(command);
     assert.ok(current > last, command);
     last = current;
   }
+  assert.equal(steps.find(step => step.run?.includes('-WriteChecksums')).if, "hashFiles('scripts/release-assets.ps1') != ''");
   assert.equal(steps.filter(step => step.env?.GH_TOKEN).length, 1);
   assert.equal(steps.at(-1).env.GH_TOKEN, '${{ github.token }}');
   const ci = yaml.load(await fs.readFile(path.join(__dirname, '../.github/workflows/ci.yml'), 'utf8'));
