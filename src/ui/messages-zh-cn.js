@@ -177,7 +177,8 @@
   projectSpeedFormat: {
     invalidMode: index => `第 ${index + 1} 组分镜的倍速模式无效。`,
     invalidOverflow: index => `第 ${index + 1} 组分镜的超限处理方式无效。`,
-    backupConflict:'升级备份已存在且内容不同。请为工程另存新文件，或先移走旧备份。',
+    fileExists:'该工程文件已存在。请选择其他名称，或确认覆盖。',
+    saveUnavailable:'无法在此目录安全保存工程。请检查目录权限，或选择支持原子保存的本地磁盘目录。',
     backupFailed:'升级备份未完成，原文件已保留。请检查目录权限和剩余空间后重试。',
   },
   videoSpeed: {
