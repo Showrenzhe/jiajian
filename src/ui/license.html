@@ -1,0 +1,35 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; base-uri 'none'; form-action 'none'">
+  <script src="./appearance.js"></script>
+  <link rel="stylesheet" href="./styles.css">
+  <link rel="stylesheet" href="./cloud-tts-dialog.css">
+  <link rel="stylesheet" href="./cloud-tts-settings.css">
+  <script src="./messages-zh-cn.js" defer></script>
+  <script src="./license.js" defer></script>
+  <title></title>
+</head>
+<body class="license-page">
+  <section id="license-gate" class="cloud-settings-dialog" aria-labelledby="license-title">
+    <header class="cloud-settings-heading"><h2 id="license-title" data-license-text="title"></h2></header>
+    <div class="cloud-settings-body">
+      <p class="cloud-settings-muted" data-license-text="instructions"></p>
+      <div class="cloud-settings-field">
+        <label for="license-machine-code" data-license-text="machine"></label>
+        <div class="license-code-row">
+          <input id="license-machine-code" readonly spellcheck="false" dir="ltr">
+          <button type="button" id="license-copy" data-license-text="copy" disabled></button>
+        </div>
+      </div>
+      <p id="license-status" class="cloud-settings-muted" role="status"></p>
+    </div>
+    <footer class="cloud-settings-actions">
+      <button type="button" id="license-refresh" data-license-text="retry" hidden></button>
+      <button type="button" id="license-import" class="cloud-settings-primary" data-license-text="importFile" disabled></button>
+    </footer>
+  </section>
+</body>
+</html>

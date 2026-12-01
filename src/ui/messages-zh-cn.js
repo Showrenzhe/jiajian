@@ -6,6 +6,20 @@
 })(Object.freeze({
   license: {
     machineUnavailable: '无法读取机器码',
+    title: '需要授权', info: '授权信息', fileType: '佳剪授权文件',
+    instructions: '请把机器码和工号发给管理员，获取授权文件。',
+    machine: '机器码', copy: '复制机器码', copied: '机器码已复制。',
+    copyFailed: '复制失败，可选中机器码后按 Ctrl+C 复制。', retry: '重新读取',
+    importFile: '导入授权文件', reimport: '重新导入授权文件', imported: '授权已更新。',
+    employee: '工号', expires: '到期日（UTC）', remaining: '剩余天数', days: n => `${n} 天`,
+    expirySoon: n => `授权将在 ${n} 天后到期，请联系管理员续期。`,
+    reasons: {
+      'missing': '还没有导入授权文件。', 'bad-format': '授权文件已损坏，请重新获取文件。',
+      'bad-signature': '授权文件签名无效，请联系管理员重新签发。',
+      'wrong-machine': '该授权属于其他电脑，请使用本机的机器码重新申请。',
+      'expired': '授权已到期，请联系管理员续期。', 'clock-rollback': '系统时间异常，请校准后重试。',
+      'machine-unavailable': '无法读取机器码，请重新读取。', 'storage-error': '无法读写本机授权，请检查文件权限后重试。',
+    },
   },
   licenseIssuer: {
     issuerRuntimeMissing: '找不到 Node.js 运行环境。请让管理员在这台电脑上配置 Node.js 后再双击此工具。',

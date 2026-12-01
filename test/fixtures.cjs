@@ -1,12 +1,28 @@
 'use strict';
 
 const { execFile } = require('node:child_process');
+const { generateKeyPairSync, sign } = require('node:crypto');
 const fs = require('node:fs/promises');
 const path = require('node:path');
 const { mediaTool } = require('../src/media-tool.cjs');
 const { promisify } = require('node:util');
 
 const execFileAsync = promisify(execFile);
+
+async function desktopLicense() {
+  const { getMachineCode } = require('../src/license.cjs');
+  const { publicKey, privateKey } = generateKeyPairSync('ed25519');
+  const now = Date.now();
+  const day = time => new Date(time).toISOString().slice(0, 10);
+  const payload = Buffer.from(JSON.stringify({
+    v: 1, employeeId: 'TEST101', machine: await getMachineCode(),
+    issuedAt: day(now), expiresAt: day(now + 90 * 86_400_000),
+  })).toString('base64');
+  return {
+    JIAJIAN_TEST_PUBLIC_KEY: publicKey.export({ type: 'spki', format: 'pem' }),
+    JIAJIAN_TEST_LICENSE: JSON.stringify({ payload, sig: sign(null, Buffer.from(payload), privateKey).toString('base64') }),
+  };
+}
 
 async function ffmpeg(args) {
   const { stdout } = await execFileAsync(mediaTool('ffmpeg'), [
@@ -84,4 +100,4 @@ async function normalizationFixture(directory, kind) {
   return file;
 }
 
-module.exports = { ffmpeg, fixtures, reversePhoneMovie, normalizationFixture };
+module.exports = { ffmpeg, fixtures, reversePhoneMovie, normalizationFixture, desktopLicense };

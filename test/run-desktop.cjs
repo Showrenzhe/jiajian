@@ -4,9 +4,11 @@ const { spawn } = require('node:child_process');
 const fs = require('node:fs/promises');
 const os = require('node:os');
 const path = require('node:path');
+const { desktopLicense } = require('./fixtures.cjs');
 const goldenFrames = 'golden-frames-desktop.cjs';
 const smoke = [
   'desktop.cjs',
+  'license-desktop.cjs',
   'draft-delete-desktop.cjs',
   'upgrade-backup-desktop.cjs',
   'newer-project-desktop.cjs',
@@ -26,7 +28,11 @@ async function run() {
     .filter((name) => name !== path.basename(__filename) && (name === 'desktop.cjs' || name.endsWith('-desktop.cjs')))
     .sort();
   const isSmoke = process.argv.includes('--smoke');
-  const names = isSmoke ? smoke : all;
+  const scenarioIndex = process.argv.indexOf('--scenario');
+  const scenario = process.argv[scenarioIndex + 1];
+  if (scenarioIndex >= 0 && !all.includes(scenario)) throw Error('未知桌面测试场景');
+  const names = scenarioIndex >= 0 ? [scenario] : isSmoke ? smoke : all;
+  const authorization = await desktopLicense();
   const tempDirectory = await fs.realpath(os.tmpdir());
   const parent = path.resolve(process.env.JIAJIAN_TEST_ARTIFACTS || 'run-data/test-artifacts');
   await fs.mkdir(parent, { recursive: true });
@@ -36,6 +42,7 @@ async function run() {
     const log = await fs.open(path.join(root, name + '.log'), 'w');
     const env = {
       ...process.env,
+      ...authorization,
       ...(process.platform === 'win32' ? { TEMP: tempDirectory, TMP: tempDirectory } : {}),
       JIAJIAN_DESKTOP_SCENARIO: name,
       JIAJIAN_GOLDEN_SMOKE: isSmoke && name === goldenFrames ? '1' : '0',
@@ -45,7 +52,10 @@ async function run() {
     let scenarioTemp;
     let status;
     try {
-      if (name === goldenFrames) {
+      if (name === 'license-desktop.cjs') {
+        scenarioTemp = await fs.mkdtemp(path.join(tempDirectory, 'jiajian-license-ui-'));
+        env.JIAJIAN_LICENSE_TEST_ROOT = scenarioTemp;
+      } else if (name === goldenFrames) {
         scenarioTemp = await fs.mkdtemp(path.join(tempDirectory, 'jiajian-golden-'));
         Object.assign(env, {
           JIAJIAN_GOLDEN_ROOT: scenarioTemp,
