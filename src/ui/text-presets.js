@@ -6,6 +6,15 @@
     backgroundOpacity:.55, shadow:false, shadowColor:'#000000', shadowX:2, shadowY:3};
   const fonts = {yahei:['微软雅黑','Microsoft YaHei'],bold:['微软雅黑粗体','Microsoft YaHei'],heiti:['黑体','SimHei'],
     song:['宋体','SimSun'],kai:['楷体','KaiTi'],fang:['仿宋','FangSong'],arial:['Arial','Arial']};
+  const captionFaces = new Map();
+  for (const {id,file,weight=400,style='normal'} of window.bundledCaptionFonts) {
+    const family = 'Jiajian Caption ' + id;
+    document.fonts.add(new FontFace(family, 'url("./fonts/' + file + '")', {display:'swap',weight:String(weight),style}));
+    captionFaces.set(id, family);
+  }
+  function previewFamily(id) {
+    return captionFaces.get(id) ?? (fonts[id] ?? fonts.yahei)[1];
+  }
   const builtIn = [
     {name:'简洁白字', style:base, color:'#ffffff', fontSize:48},
     {name:'描边标题', style:{...base,font:'bold',outlineWidth:5}, color:'#ffda57', fontSize:72},
@@ -23,8 +32,9 @@
   }
   window.previewTextAppearance = (node, style, color, factor = .4) => {
     const s = {...base,...style};
-    const [,family] = fonts[s.font] ?? fonts.yahei;
-    node.style.fontFamily = '"'+family+'","Microsoft YaHei",sans-serif';
+    const family = previewFamily(s.font);
+    const fallback = captionFaces.has(s.font) ? 'Jiajian Caption Fallback' : 'Microsoft YaHei';
+    node.style.fontFamily = '"'+family+'","'+fallback+'",sans-serif';
     node.style.fontWeight = s.font==='bold' ? '700' : '400';
     node.style.color = color;
     node.style.webkitTextStroke = (s.outlineWidth*factor)+'px '+s.outlineColor;
@@ -63,7 +73,7 @@
         const value = 'calc('+anchor+' + '+shift+'%)';
         return style.layout.safeArea ? 'clamp(calc(10cq'+axis+' + '+stroke+'), '+value+', calc(90cq'+axis+' - 100% - '+stroke+'))' : value;
       };
-      const [,family] = fonts[style.font] ?? fonts.yahei;
+      const family = previewFamily(style.font);
       Object.assign(node.style,{left:'0',top:'0',fontFamily:'"'+family+'","Jiajian Caption Fallback",sans-serif',
         textAlign:style.align ?? 'center',fontSize:'calc('+((style.size ?? 18)/3.84)+'cqmin * var(--caption-fit, 1))',
         webkitTextStrokeWidth:'calc('+stroke+' * var(--caption-fit, 1))', transform:'translate('+place(anchorX,dx,'w')+', '+place(anchorY,dy,'h')+')',

@@ -2,6 +2,15 @@
 
 window.mountCaptionInspector = ({ api, sourceCue, player, still }) => {
   const get = (id) => document.getElementById(id);
+  const fontMenu = get('caption-font');
+  for (const [script,label] of [['cjk','内置中文字体'],['latin','内置拉丁字体']]) {
+    const group = document.createElement('optgroup');
+    group.label = label;
+    for (const font of window.bundledCaptionFonts) {
+      if ((font.script ?? 'cjk') === script) group.append(new Option(font.label,font.id));
+    }
+    if (group.childElementCount) fontMenu.append(group);
+  }
   const layout = window.captionLayout, messages = window.editorMessages.captionLayout;
   const mode = get('caption-layout-mode'), columns = get('caption-layout-columns'), safe = get('caption-layout-safe');
   for (const label of document.querySelectorAll('[data-caption-label]')) label.textContent = messages[label.dataset.captionLabel];
@@ -213,7 +222,7 @@ window.mountCaptionInspector = ({ api, sourceCue, player, still }) => {
     button.classList.toggle('caption-pale-ink', paleOnLightTile(look.textColor) &&
       (!look.outlineWidth || paleOnLightTile(look.outlineColor)));
     window.previewTextAppearance(sample, {font:look.font, outlineWidth:look.outlineWidth, outlineColor:look.outlineColor}, look.textColor, 1.65);
-    sample.style.fontWeight = look.bold ? '700' : '400';
+    sample.style.fontWeight = look.bold || look.font === 'bold' ? '700' : '400';
     sample.style.fontStyle = look.italic ? 'italic' : 'normal';
     sample.style.textDecoration = look.underline ? 'underline' : 'none';
     button.append(sample);

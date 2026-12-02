@@ -127,10 +127,11 @@ async function readSubtitles(file) {
   }
 }
 
-function markedText(cue) {
+function markedText(cue, formatRuns) {
   const marks=cue.highlights ?? [];
-  if (!marks.length) return cue.text;
   const escape=(word)=>word.replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;');
+  const render = formatRuns ? (text) => formatRuns(text, escape) : escape;
+  if (!marks.length) return formatRuns ? render(cue.text) : cue.text;
   let output='',pos=0;
   while(pos<cue.text.length) {
     let next=cue.text.length, active;
@@ -138,15 +139,15 @@ function markedText(cue) {
       const i=cue.text.indexOf(entry.word,pos);
       if(i>=0 && (i<next || i===next && entry.word.length>(active?.word.length ?? 0))) {next=i;active=entry;}
     }
-    output+=escape(cue.text.slice(pos,next));
+    output+=render(cue.text.slice(pos,next));
     if (!active) break;
-    output+='<font color="'+active.color+'"><b>'+escape(active.word)+'</b></font>';
+    output+='<font color="'+active.color+'"><b>'+render(active.word)+'</b></font>';
     pos=next+active.word.length;
   }
   return output;
 }
 
-function formatSubtitles(track, style) {
+function formatSubtitles(track, style, formatRuns) {
   // FFmpeg maps the SubRip 720×480 coordinate space to the actual output frame.
   // A non-empty rectangle makes its center the text anchor in libass.
   let coordinates = '';
@@ -154,7 +155,7 @@ function formatSubtitles(track, style) {
     const x = Math.round((style.x ?? 50) * 7.2), y = Math.round((style.y ?? 85) * 4.8);
     coordinates = ` X1:${Math.max(0,x-1)} X2:${x+1} Y1:${Math.max(0,y-1)} Y2:${y+1}`;
   }
-  return normalizeSubtitles(track)?.cues.map((cue,index)=>formatCue({...cue,text:markedText(cue)},index,coordinates)).join('') ?? '';
+  return normalizeSubtitles(track)?.cues.map((cue,index)=>formatCue({...cue,text:markedText(cue,formatRuns)},index,coordinates)).join('') ?? '';
 }
 
 module.exports = { readSubtitles, parseSubtitles, normalizeSubtitles, formatSubtitles };

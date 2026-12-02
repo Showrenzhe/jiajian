@@ -100,4 +100,20 @@ async function normalizationFixture(directory, kind) {
   return file;
 }
 
-module.exports = { ffmpeg, fixtures, reversePhoneMovie, normalizationFixture, desktopLicense };
+function postScriptName(bytes) {
+  for (let i = 0; i < bytes.readUInt16BE(4); i++) {
+    const table = 12 + 16 * i;
+    if (bytes.toString('ascii',table,table+4) !== 'name') continue;
+    const offset = bytes.readUInt32BE(table+8);
+    const strings = offset + bytes.readUInt16BE(offset+4);
+    for (let j = 0; j < bytes.readUInt16BE(offset+2); j++) {
+      const record = offset+6+12*j;
+      if (bytes.readUInt16BE(record+6) !== 6 || ![0,3].includes(bytes.readUInt16BE(record))) continue;
+      const start = strings + bytes.readUInt16BE(record+10);
+      return new TextDecoder('utf-16be').decode(bytes.subarray(start,start+bytes.readUInt16BE(record+8)));
+    }
+  }
+  throw new Error('字体文件缺少 Unicode PostScript 名称。');
+}
+
+module.exports = { ffmpeg, fixtures, reversePhoneMovie, normalizationFixture, desktopLicense, postScriptName };

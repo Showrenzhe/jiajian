@@ -9,8 +9,10 @@ const {app,nativeTheme} = require('electron');
 const {launchDesktop} = require('../src/desktop.cjs');
 const {inspectAsset} = require('../src/media.cjs');
 const {saveProject,loadProject} = require('../src/project-format.cjs');
-const {ffmpeg} = require('./fixtures.cjs');
+const {ffmpeg,postScriptName} = require('./fixtures.cjs');
+const vendorPath = require('../src/vendor-path.cjs');
 const {clickVisible} = require('./desktop-input.cjs');
+const bundledFonts = require('../src/ui/bundled-caption-fonts.js');
 app.commandLine.appendSwitch('force-device-scale-factor','1');
 
 async function run(root) {
@@ -23,7 +25,7 @@ async function run(root) {
   ]);
   const catalog = new Map([['v',await inspectAsset(video,'video')],['a',await inspectAsset(voice,'audio')]]);
   const subtitles = {name:'早餐字幕.srt',cues:[
-    {start:0,end:8060,text:'早上起来先热一杯牛奶，再把吐司放进烤箱，等厨房里有了香气，坐下来一起吃早餐。'},
+    {start:0,end:8060,text:'A 早上起来先热一杯牛奶，再把吐司放进烤箱，等厨房里有了香气，坐下来一起吃早餐。'},
     {start:8060,end:8980,text:'开动了！'}]};
   const spoken = {name:'原口播',cues:[{start:0,end:2000,text:'一起吃早餐'},{start:2100,end:8000,text:'第二句台词'}]};
   const file = path.join(root,'早餐旧工程.jiajian'), saved = path.join(root,'早餐排版.jiajian');
@@ -101,6 +103,22 @@ async function run(root) {
     +'const stroke=parseFloat(getComputedStyle(el).webkitTextStrokeWidth)/2;'
     +'return r.left-stroke>=p.left+p.width*.1-1 && r.right+stroke<=p.right-p.width*.1+1 && r.top-stroke>=p.top+p.height*.1-1 && r.bottom+stroke<=p.bottom-p.height*.1+1;})()');
   assert.ok(inside,'草稿两行字幕应包含在四边 10% 的安全区内');
+  const menu = await read('[...document.querySelectorAll("#caption-font option")].map(o=>[o.value,o.textContent])');
+  for (const font of bundledFonts) {
+    assert.ok(menu.some(([id,label])=>id===font.id && label===font.label));
+    await change('#caption-font',font.id);
+    await wait('document.querySelector("#caption-preview-canvas").dataset.rendered==="true"');
+    await click('#timeline-play');
+    await wait('document.querySelector('+JSON.stringify(cue)+')?.style.fontFamily.includes('+JSON.stringify(font.id)+')');
+    await click('#timeline-play');
+    await wait('document.fonts.status==="loaded"');
+    const {nodeId} = await wc.debugger.sendCommand('DOM.querySelector',{nodeId:fontNode.root.nodeId,selector:cue});
+    const {fonts} = await wc.debugger.sendCommand('CSS.getPlatformFontsForNode',{nodeId});
+    const expected = postScriptName(await fs.readFile(vendorPath('fonts','families',font.file)));
+    assert.ok(fonts.some(face=>face.isCustomFont && face.glyphCount && face.postScriptName===expected),
+      font.label+' '+JSON.stringify(fonts));
+    if (font.script === 'latin') assert.ok(fonts.some(face=>face.isCustomFont && face.familyName.includes('Noto Sans CJK')));
+  }
   for (const theme of ['light','dark']) {
     nativeTheme.themeSource = theme;
     await wait('document.documentElement.dataset.theme==='+JSON.stringify(theme)+' && !document.documentElement.hasAttribute("data-theme-changing")');
@@ -113,10 +131,15 @@ async function run(root) {
       assert.deepEqual(image.getSize(),{width:1366,height:768});
       await fs.writeFile(path.join(process.env.JIAJIAN_CAPTION_EVIDENCE,'1366x768-'+theme+'.png'),image.toPNG());
     }
+    win.setContentSize(1000,680);
+    await read('document.querySelector("#caption-font").scrollIntoView({block:"center",behavior:"instant"})');
+    await wait('(()=>{const el=document.querySelector("#caption-font"),r=el.getBoundingClientRect();return r.width>60 && el===document.elementFromPoint(r.x+r.width/2,r.y+r.height/2)})()');
+    win.setContentSize(1366,768);
   }
   await change('#caption-layout-mode','legacy');
   assert.deepEqual(await read('montageConfig().subtitles'),subtitles);
   await click('#caption-personal-presets button[title="早餐竖屏"]');
+  await change('#caption-font',bundledFonts[0].id);
   await click('#inspector-tab-narration');
   if (!await read('document.querySelector("#whole-track-settings").open')) await click('#whole-track-summary');
   await click('#review-narration');
@@ -144,6 +167,7 @@ async function run(root) {
   await wait('!operation && document.querySelector("#notice").textContent.includes("工程已保存")');
   const stored = (await loadProject(saved)).config;
   assert.deepEqual(stored.subtitleStyle.layout,{mode:'auto',columns:11,safeArea:true});
+  assert.equal(stored.subtitleStyle.font,bundledFonts[0].id);
   assert.deepEqual(stored.subtitles,subtitles);
   assert.deepEqual(stored.timelineCaptions.cues,[{start:8680,end:8970,text:'结束',manual:true}]);
   assert.deepEqual(stored.generatedCaptions[stored.narrationId].cues,
@@ -151,7 +175,19 @@ async function run(root) {
   await click('#open-project');
   await wait('!operation && projectName.includes("早餐排版")');
   assert.deepEqual(await layout(),stored.subtitleStyle.layout);
+  assert.equal(await read('captionInspector.read().font'),bundledFonts[0].id);
   assert.deepEqual(await read('montageConfig().subtitles'),subtitles);
+  await click('#inspector-tab-subtitles');
+  const draftFont = bundledFonts.at(-1).id;
+  await change('#caption-font',draftFont);
+  const draftButton = '#draft-list .draft-open[title='+JSON.stringify(await read('draftTitle()'))+']';
+  await click('#title-home');
+  await wait('document.querySelector('+JSON.stringify(draftButton)+')?.checkVisibility()');
+  await click(draftButton);
+  await wait('!operation && !document.querySelector("#editor-workspace").hidden && captionInspector.read().font==='+JSON.stringify(draftFont));
+  await click('#timeline-play');
+  await wait('document.querySelector('+JSON.stringify(cue)+')?.style.fontFamily.includes('+JSON.stringify(draftFont)+')');
+  await click('#timeline-play');
   await click('#title-home');
   await click('#home-create');
   await wait('!projectName && !operation && captionInspector.read().layout.mode==="auto"');

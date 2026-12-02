@@ -44,10 +44,15 @@ const { applyExportPreset } = require('./export-presets.cjs');
 const { isLocalPath, isMaterialPath, isSharedMaterialPath, materialPathKey, checkedMaterialPath } = require('./material-path.cjs');
 
 const vendorPath = require('./vendor-path.cjs');
+const bundledCaptionFonts = require('./ui/bundled-caption-fonts.js');
+const fontFiles = new Map([
+  ['/fonts/caption-fallback.otf', 'NotoSansCJKsc-Regular.otf'],
+  ...bundledCaptionFonts.map(({file}) => ['/fonts/' + file, file]),
+]);
 const scheme = 'sd-workbench';
 const page = `${scheme}://app/index.html`;
 const uiFiles = new Set(['/export-formats.js', '/export-settings.js', '/index.html', '/app.js', '/styles.css', '/dialog-focus.js', '/creative-service.js', '/script-workspace.js', '/script-workspace.css',
-  '/editor-text.js', '/text-presets.js', '/caption-inspector.js', '/caption-layout.js', '/caption-inspector.css', '/audio-tools.js', '/waveform.js', '/narration-trim.js', '/music-mix.js', '/draft-music.js', '/batch-variations.js', '/voice-alignment.js', '/draft-transport.js',
+  '/editor-text.js', '/text-presets.js', '/bundled-caption-fonts.js', '/caption-inspector.js', '/caption-layout.js', '/caption-inspector.css', '/audio-tools.js', '/waveform.js', '/narration-trim.js', '/music-mix.js', '/draft-music.js', '/batch-variations.js', '/voice-alignment.js', '/draft-transport.js',
   '/track-organizer.js', '/cover-editor.js', '/visual-editor.js', '/batch-edit.js',
   '/editor-controls.js', '/material-library-view.js', '/timeline-packaging-state.js', '/timeline.js', '/timeline-edit-controls.js', '/timeline-selection.js', '/timeline.css', '/cut-filmstrip.js', '/cut-picture-view.js', '/video-cut-timeline.js', '/cut-track.js', '/cut-track.css', '/layer-motion.js', '/layer-motion.css', '/subprojects.js',
   '/track-workspace.css', '/edit-history.js', '/track-tools.js', '/track-controls.js', '/track-tools.css', '/cloud-tts-dialog.js', '/cloud-tts-dialog.css',
@@ -609,8 +614,8 @@ async function launchDesktop({
     if (request.method !== 'GET' || url.search || url.port || url.username || url.password) {
       return new Response(null, { status: 404 });
     }
-    if (url.hostname === 'app' && url.pathname === '/fonts/caption-fallback.otf') {
-      return net.fetch(pathToFileURL(vendorPath('fonts','families','NotoSansCJKsc-Regular.otf')).href);
+    if (url.hostname === 'app' && fontFiles.has(url.pathname)) {
+      return net.fetch(pathToFileURL(vendorPath('fonts','families',fontFiles.get(url.pathname))).href);
     }
     if (url.hostname === 'app' && uiFiles.has(url.pathname)) {
       return net.fetch(pathToFileURL(path.join(__dirname, 'ui', url.pathname.slice(1))).href);

@@ -5,6 +5,7 @@ const fs = require('node:fs/promises');
 const os = require('node:os');
 const path = require('node:path');
 const { test } = require('node:test');
+const { postScriptName } = require('./fixtures.cjs');
 const run = require('node:util').promisify(require('node:child_process').execFile);
 
 const rare = ['龘', '靐', '𠮷'];
@@ -84,7 +85,7 @@ function distance(a, b) {
   return a.reduce((sum, value, i) => sum + Math.abs(value - b[i]), 0) / a.length;
 }
 
-test('真实成片的龘、靐、𠮷命中随包回退字体，逐字匹配该字体且区别于缺字框', async (t) => {
+async function scratchDirectory(t) {
   const parent = await fs.realpath(os.tmpdir());
   const temp = await fs.mkdtemp(path.join(parent, 'jiajian-glyphs-'));
   t.after(async () => {
@@ -93,6 +94,11 @@ test('真实成片的龘、靐、𠮷命中随包回退字体，逐字匹配该�
     assert.ok(path.basename(actual).startsWith('jiajian-glyphs-'));
     await fs.rm(actual, { recursive: true, force: true });
   });
+  return temp;
+}
+
+test('真实成片的龘、靐、𠮷命中随包回退字体，逐字匹配该字体且区别于缺字框', async (t) => {
+  const temp = await scratchDirectory(t);
   const src = await sourceDirectory(t, temp);
   const { mediaTool } = require(path.join(src, 'media-tool.cjs'));
   const { inspectAsset, planMontage, exportBatch } = require(path.join(src, 'media.cjs'));
@@ -200,4 +206,69 @@ test('真实成片的龘、靐、𠮷命中随包回退字体，逐字匹配该�
     assert.ok(scores[i] < 0.14 && alternate > scores[i] + 0.05, glyph + ' shape scores: ' + scores.join(', '));
   }
   t.diagnostic(selected.slice(selected.indexOf('fontselect:')));
+});
+
+test('内置字幕字体逐款进入样式预览和 MP4，保存的 ID 指向真实字体文件', async (t) => {
+  const temp = await scratchDirectory(t);
+  const src = await sourceDirectory(t,temp);
+  const fonts = require(path.join(src,'ui','bundled-caption-fonts.js'));
+  const vendorPath = require(path.join(src,'vendor-path.cjs'));
+  const {captionFontRuns} = require(path.join(src,'caption-fonts.cjs'));
+  const {inspectAsset,planMontage,exportBatch,previewSubtitleStyle,normalizeSubtitleStyle} = require(path.join(src,'media.cjs'));
+  const ffmpeg = require(path.join(src,'media-tool.cjs')).mediaTool('ffmpeg');
+  const execute = async (args) => (await run(ffmpeg,['-hide_banner','-nostdin','-loglevel','error',...args],
+    {encoding:'buffer',windowsHide:true,maxBuffer:2*1024*1024,timeout:30000})).stdout;
+  const black = path.join(temp,'black.mp4');
+  await execute(['-f','lavfi','-i','color=black:s=384x384:r=24:d=1','-c:v','libx264','-pix_fmt','yuv420p',black]);
+  const catalog = new Map([['black',await inspectAsset(black,'video')]]);
+  assert.equal(new Set(fonts.map(font=>font.id)).size,fonts.length);
+  assert.throws(()=>normalizeSubtitleStyle({font:'../../arbitrary.ttf'}),/字体/);
+  for (const font of fonts) {
+    await t.test(font.label, async (t) => {
+      const expected = postScriptName(await fs.readFile(vendorPath('fonts','families',font.file)));
+      const cue = {start:0,end:1000,text:'A中𠮷'};
+      const runs = captionFontRuns(cue.text,font.id);
+      assert.ok(runs.some(run=>!run.fallback && run.text.includes(font.script === 'latin' ? 'A' : '中')));
+      if (font.script === 'latin') assert.ok(runs.some(run=>run.fallback && run.text.includes('中')));
+      const style = normalizeSubtitleStyle({font:font.id,size:64,position:'middle',outlineWidth:0,
+        layout:{mode:'auto',safeArea:true}});
+      const [plan] = planMontage({shots:[[{id:'black',start:0,end:1}]],count:1,ratio:'1:1',resolution:720,
+        fps:24,fit:'fill',keepAudio:false,useOriginal:true,useMirrors:false,unordered:false,musicIds:[],
+        timelineCaptions:{name:'字形',cues:[cue]},subtitleStyle:style},catalog);
+      const report = path.join(temp,font.id+'.log');
+      const escaped = report.replaceAll('\\','/').replaceAll(':','\\:').replaceAll('%','%%');
+      const preview = path.join(temp,font.id+'.png');
+      let film;
+      for (const mode of ['legacy','auto','export']) {
+        const priorReport = process.env.FFREPORT;
+        try {
+          process.env.FFREPORT = 'level=40:file='+escaped;
+          if (mode === 'export') {
+            const batch = await exportBatch([plan],temp);
+            assert.deepEqual(batch.failures,[]);
+            film = batch.results[0].path;
+          } else {
+            const png = await previewSubtitleStyle({ratio:'1:1',cue,style:{...style,layout:{mode}}});
+            await fs.writeFile(preview,png);
+          }
+        } finally {
+          if (priorReport === undefined) delete process.env.FFREPORT;
+          else process.env.FFREPORT = priorReport;
+        }
+        const log = await fs.readFile(report,'utf8');
+        const selected = log.split(/\r?\n/).filter(line=>line.includes('fontselect:'));
+        assert.ok(selected.some(line=>line.includes('('+font.family+',') && line.endsWith(', '+expected)),
+          mode+' '+selected.join('\n'));
+        if (runs.some(run=>run.fallback)) assert.ok(selected.some(line=>line.includes('(Noto Sans CJK SC,')),mode+' fallback');
+      }
+      const raw = ['-frames:v','1','-pix_fmt','gray','-f','rawvideo','pipe:1'];
+      const exported = await execute(['-ss','0.5','-i',film,'-vf','scale=384:384',...raw]);
+      // With white ink on transparency the PNG's alpha channel describes the visible strokes.
+      const shown = await execute(['-i',preview,'-vf','alphaextract,scale=384:384',...raw]);
+      const ink = shown.reduce((sum,v)=>sum+v,0);
+      const error = exported.reduce((sum,v,i)=>sum+Math.abs(v-shown[i]),0);
+      assert.ok(ink>100000 && error/ink<.06, '预览与成片字形应一致 '+(error/ink).toFixed(3));
+      t.diagnostic(expected);
+    });
+  }
 });

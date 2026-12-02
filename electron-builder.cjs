@@ -5,6 +5,7 @@ const path = require('node:path');
 const { execFileSync } = require('node:child_process');
 const { createHash } = require('node:crypto');
 const { releaseConfig } = require('./src/update-feed.cjs');
+const captionFonts = require('./src/ui/bundled-caption-fonts.js');
 
 const ffmpegDirectory = 'tools/ffmpeg-8.0-full_build';
 const ffmpegFiles = ['bin/ffmpeg.exe', 'bin/ffprobe.exe', 'LICENSE', 'README.txt'];
@@ -32,6 +33,16 @@ module.exports = {
     ]) {
       const contents = await fs.readFile(path.join(fonts, file));
       if (createHash('sha256').update(contents).digest('hex') !== digest) throw Error('字幕字体资源校验失败 ' + file);
+    }
+    const sourceFonts = path.join(packager.projectDir, 'vendor', 'fonts');
+    for (const { file, license } of captionFonts) {
+      for (const resource of [path.join('families', file), path.join('licenses', license)]) {
+        const [original, packed] = await Promise.all([
+          fs.readFile(path.join(sourceFonts, resource)),
+          fs.readFile(path.join(fonts, resource)),
+        ]);
+        if (!packed.length || !packed.equals(original)) throw Error('字幕字体资源校验失败 ' + resource);
+      }
     }
     const executable = path.join(appOutDir, packager.appInfo.productFilename + '.exe');
     execFileSync(executable, ['--no-global-search-paths', require.resolve('./scripts/verify-packaged-updater.cjs')], {
