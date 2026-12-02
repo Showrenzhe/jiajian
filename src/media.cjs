@@ -34,6 +34,7 @@ const vendorPath = require('./vendor-path.cjs');
 const { isMaterialPath } = require('./material-path.cjs');
 
 const { mediaTool } = require('./media-tool.cjs');
+const { detectDarkTail } = require('./cut-tail.cjs');
 const { hdrTransfers, supportsHdrToneMap, colorOutput, colorFilters, encoderColor, setColorTags, planAssets, normalizedInput } = require('./media-color.cjs');
 const ffmpeg = mediaTool('ffmpeg');
 const ffprobe = mediaTool('ffprobe');
@@ -655,11 +656,17 @@ function speechPlacementClocks(clips, windows, fps) {
   return clocks;
 }
 
+// A cut expressed as start + span can land just below the same half-frame
+// expressed as an absolute start (e.g. a 60 fps project exported at 30 fps).
+function nearestPictureFrame(seconds, fps) {
+  return Math.round(seconds * fps + 1e-7);
+}
+
 function alignSpeechPlacement(source, clock, fps) {
   if (!clock || source.videoStart === undefined || source.videoFollowsShot === false) return source;
   const offset = source.videoStart - clock.originalStart;
   const window = source.videoWindow ?? source.videoDuration;
-  const sameFrame = (a,b) => Math.round(a * fps) === Math.round(b * fps);
+  const sameFrame = (a,b) => nearestPictureFrame(a, fps) === nearestPictureFrame(b, fps);
   const fillsShot = window !== undefined && sameFrame(source.videoStart, clock.originalStart)
     && sameFrame(source.videoStart + window, clock.originalStart + clock.originalSpan);
   // Older drafts may omit the binding flag. The entire fitted shot window is
@@ -682,7 +689,7 @@ function alignSpeechPlacement(source, clock, fps) {
 // Keep that placement and use an eligible sibling beneath the owner's uncovered frames.
 function completeDisplacedShots(clips, sourceShots, indices, placementClocks, fps) {
   if (!clips.some(clip => clip.videoStart !== undefined && clip.videoFollowsShot !== true)) return clips;
-  const frame = seconds => Math.round(seconds * fps);
+  const frame = seconds => nearestPictureFrame(seconds, fps);
   const occupied = [];
   const displaced = [];
   function reserve(start, end) {
@@ -1359,7 +1366,8 @@ function montageArgs(plan, { intermediate = false } = {}) {
       speechTime += clip.timelineDuration;
       return;
     }
-    const { asset, start, duration, sourceDuration = duration, speed = 1, volume, mirror, looped } = clip.visuals?.[0] ?? clip;
+    const part = clip.visuals?.[0] ?? clip;
+    const { asset, start, duration, sourceDuration = duration, speed = 1, volume, mirror, looped } = part;
     const voice=clip.narration;
     const renderClock=clip.videoFit==='hold' ? clip.visuals[0] : clip;
     const {outputFrames,outputDuration}=renderClock;
@@ -1380,7 +1388,14 @@ function montageArgs(plan, { intermediate = false } = {}) {
         '-t', time(Math.max(start-seek+sourceDuration,delay ? delay+1/sourceFps : 0,subframe ? 1.5/sourceFps : 0)), '-i', asset.path);
     }
     const originalAudible = keepAudio && volume > 0 && asset.audioIndex !== null;
-    const source = lookGraph({part:clip.visuals?.[0] ?? clip,source:pictureInput(asset, visualInput),index,width,height,fps,duration:seconds,graph:filters,overlayFormat,
+    let picture = pictureInput(asset, visualInput);
+    if (part.freezeSourceTailAt !== undefined) {
+      // Replace one decoded source picture before retiming. Audio and shot clocks keep their original length.
+      const repaired = `[cutTail${index}]`;
+      filters.push(picture + `trim=end=${time(part.freezeSourceTailAt - seek)},tpad=stop_mode=clone:stop=1` + repaired);
+      picture = repaired;
+    }
+    const source = lookGraph({part,source:picture,index,width,height,fps,duration:seconds,graph:filters,overlayFormat,
       addBackground:(bg)=>{
         const input=inputCount++;
         args.push(...(bg.kind==='image'?[...stillInput,'-loop','1','-framerate',String(fps)]:[...mediaInput,'-stream_loop','-1']),
@@ -1415,7 +1430,6 @@ function montageArgs(plan, { intermediate = false } = {}) {
       filters.push(`${source}settb=AVTB,setpts=${origin},fps=${fps}:start_time=0,${shape}[v${index}]`);
       filters.push(`${audio},atrim=duration=${seconds},asetpts=PTS-STARTPTS[a${index}]`);
     }
-    const part = clip.visuals?.[0] ?? clip;
     let video = `[v${index}]`;
     if (asset.alpha) {
       const span = part.outputDuration ?? part.duration;
@@ -1457,13 +1471,13 @@ function montageArgs(plan, { intermediate = false } = {}) {
       else {
         // Use the same output-frame boundary for the source PTS and the overlay gate.
         // Decimal seconds can otherwise round in opposite directions at a shared cut.
-        const firstFrame = Math.round(start * fps);
+        const firstFrame = nearestPictureFrame(start, fps);
         const active = intervals.map(range => {
-          const begin = Math.round((start + range.start) * fps);
+          const begin = nearestPictureFrame(start + range.start, fps);
           const until = start + Math.min(span, range.end);
           // The canvas includes its final partial frame. Keep a picture that
           // reaches the actual end visible throughout that frame as well.
-          const end = Math.abs(until - (plan.audioDuration ?? duration)) < 1e-7 ? Math.ceil(until * fps - 1e-7) : Math.round(until * fps);
+          const end = Math.abs(until - (plan.audioDuration ?? duration)) < 1e-7 ? Math.ceil(until * fps - 1e-7) : nearestPictureFrame(until, fps);
           return `gte(n,${begin})*lt(n,${end})`;
         }).join('+');
         const position = `settb=1/${fps},setpts=N+${firstFrame}`;
@@ -1581,6 +1595,31 @@ async function renderFile(plan, file, directory, temporaryFiles, options) {
   return runTool(ffmpeg, args, { ...options, cwd: directory });
 }
 
+function hardCutExits(plan) {
+  let elapsed = 0;
+  const windows = plan.clips.map(clip => {
+    const slot = clip.outputDuration ?? clip.duration;
+    const start = clip.videoStart ?? elapsed;
+    elapsed += slot;
+    if (clip.hiddenVideo || clip.visibleSpans || (clip.outputFrames === 0 && clip.videoFit !== 'hold')) return null;
+    const first = nearestPictureFrame(start, plan.fps);
+    const end = nearestPictureFrame(start + pictureSpan(clip, slot), plan.fps);
+    return end > first ? { first, end } : null;
+  });
+  const starts = new Set(windows.filter(Boolean).map(window => window.first));
+  return windows.map((window, index) => Boolean(window && starts.has(window.end) && !plan.clips[index].transition));
+}
+
+async function repairCutTail(part, signal) {
+  const { asset, start } = part;
+  if (asset.kind !== 'video' || !asset.fps || asset.vfr || asset.videoDelay || asset.alpha || part.looped || part.repeat > 1 || part.hiddenVideo) return part;
+  const end = start + (part.sourceDuration ?? part.duration);
+  if (end < asset.duration - 1 / asset.fps || end - start < 2 / asset.fps) return part;
+  const tail = await detectDarkTail(asset, { signal });
+  if (!tail || start > tail.previousStart || end <= tail.badStart) return part;
+  return { ...part, freezeSourceTailAt: (tail.previousStart + tail.badStart) / 2 };
+}
+
 async function prepareVisualTracks(plan, temporaryDirectory, temporaryFiles, { signal, onProgress }) {
   if (plan.kind !== 'montage') return { plan, onProgress };
   const activeParts = plan.clips.map((clip) => clip.visuals?.filter((visual) => visual.outputFrames > 0));
@@ -1607,14 +1646,18 @@ async function prepareVisualTracks(plan, temporaryDirectory, temporaryFiles, { s
   };
 
   const clips = [];
+  const exits = hardCutExits(plan);
   for (const [index, clip] of plan.clips.entries()) {
     const parts = activeParts[index];
     if (!parts?.length) {
-      clips.push(clip);
+      clips.push(exits[index] ? await repairCutTail(clip, signal) : clip);
       continue;
     }
     const tracks = [];
-    for (const visual of parts) {
+    for (const [partIndex, source] of parts.entries()) {
+      const next = parts[partIndex + 1];
+      const atCut = next ? !next.hiddenVideo && !clip.hiddenVideo && !clip.visibleSpans : exits[index];
+      const visual = atCut ? await repairCutTail(source, signal) : source;
       if (visual.repeat > 1) {
         const cycleDuration = (visual.sourceDuration ?? visual.duration) / visual.speed;
         const cycleParts=visual.cycleParts?.map(part=>({...part,look:visual.look}));
