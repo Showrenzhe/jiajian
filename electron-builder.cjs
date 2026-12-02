@@ -24,7 +24,7 @@ module.exports = {
       await fs.access(path.join(packager.projectDir, ffmpegDirectory, file));
     }
   },
-  afterPack: async ({ appOutDir }) => {
+  afterPack: async ({ appOutDir, packager }) => {
     const fonts = path.join(appOutDir, 'resources', 'vendor', 'fonts');
     for (const [file, digest] of [
       ['families/NotoSansCJKsc-Regular.otf', '2c76254f6fc379fddfce0a7e84fb5385bb135d3e399294f6eeb6680d0365b74b'],
@@ -33,6 +33,11 @@ module.exports = {
       const contents = await fs.readFile(path.join(fonts, file));
       if (createHash('sha256').update(contents).digest('hex') !== digest) throw Error('字幕字体资源校验失败 ' + file);
     }
+    const executable = path.join(appOutDir, packager.appInfo.productFilename + '.exe');
+    execFileSync(executable, ['--no-global-search-paths', require.resolve('./scripts/verify-packaged-updater.cjs')], {
+      cwd: appOutDir, env: { ...process.env, ELECTRON_RUN_AS_NODE: '1', NODE_OPTIONS: '' },
+      stdio: 'inherit', windowsHide: true, timeout: 30_000,
+    });
   },
   win: { target: ['nsis'], icon: 'src/ui/assets/jiajian-logo.ico' },
   nsis: {

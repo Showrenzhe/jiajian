@@ -15,6 +15,11 @@ if exist "%ProgramFiles%\nodejs\node.exe" (
 if exist "%~dp0..\..\node_modules\electron\dist\electron.exe" (
   set "runtime=%~dp0..\..\node_modules\electron\dist\electron.exe"
   set "ELECTRON_RUN_AS_NODE=1"
+  if "%command%"=="issue" (
+    rem Electron loses console stdin on Windows. Check the original handle before launch.
+    "%SystemRoot%\System32\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -NonInteractive -Command "exit [int][Console]::IsInputRedirected"
+    if not errorlevel 1 set "command=issue --console-input"
+  )
   goto run
 )
 for /f "tokens=2 delims='" %%M in ('findstr.exe /c:"issuerRuntimeMissing:" "%~dp0..\..\src\ui\messages-zh-cn.js"') do echo %%M

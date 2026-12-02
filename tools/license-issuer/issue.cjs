@@ -5,6 +5,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const readline = require('node:readline');
+const tty = require('node:tty');
 const { isValidEmployeeId, isValidMachineCode } = require('../../src/license.cjs');
 const { licenseIssuer: msg } = require('../../src/ui/messages-zh-cn.js');
 
@@ -89,8 +90,10 @@ function expiry(issuedAt, value) {
   return end.toISOString().slice(0, 10);
 }
 
-async function readInputs() {
-  const input = readline.createInterface({ input: process.stdin, output: process.stdout, crlfDelay: Infinity });
+async function readInputs(useConsole) {
+  // Readline needs a writable console handle to change and restore the terminal mode.
+  const source = useConsole ? new tty.ReadStream(fs.openSync('\\\\.\\CONIN$', 'r+')) : process.stdin;
+  const input = readline.createInterface({ input: source, output: process.stdout, crlfDelay: Infinity });
   const lines = input[Symbol.asyncIterator]();
   async function ask(prompt, invalid, parse) {
     for (;;) {
@@ -110,6 +113,7 @@ async function readInputs() {
     return { v: 1, employeeId, machine, issuedAt, expiresAt };
   } finally {
     input.close();
+    if (useConsole) source.destroy();
   }
 }
 
@@ -161,7 +165,7 @@ async function main() {
   if (command === 'keygen') return withFolderLock(keygen);
   if (command !== 'issue') throw new Error(msg.usage);
   const key = readKeyPair();
-  const data = await readInputs();
+  const data = await readInputs(process.argv[3] === '--console-input');
   const file = await withFolderLock(() => saveCertificate(data, key));
   console.log('\n' + msg.issued(file));
 }
