@@ -2,10 +2,16 @@
 
 const { readFileSync } = require('node:fs');
 const vendorPath = require('./vendor-path.cjs');
-const { systemFontFile } = require('./text-style.cjs');
+const { fontFamily, systemFontFile } = require('./text-style.cjs');
+const bundledFonts = require('./ui/bundled-caption-fonts.js');
 const fallbackFamily = 'Noto Sans CJK SC';
 const fontFile = 'NotoSansCJKsc-Regular.otf';
 const coverage = new Map();
+const bundledById = new Map(bundledFonts.map((font) => [font.id, font]));
+
+function captionFontFamily(id) {
+  return bundledById.get(id)?.family ?? fontFamily(id);
+}
 
 // Read the Unicode cmap of a known, local OpenType face. A collection's
 // table records use file-relative offsets. The first face is the named style
@@ -76,7 +82,8 @@ function hasGlyph(table, code) {
 
 const clusters = new Intl.Segmenter('zh', { granularity: 'grapheme' });
 function captionFontRuns(text, fontId = 'yahei') {
-  const primary = unicodeCoverage(systemFontFile(fontId));
+  const bundled = bundledById.get(fontId);
+  const primary = unicodeCoverage(bundled ? vendorPath('fonts', 'families', bundled.file) : systemFontFile(fontId));
   const backup = unicodeCoverage(vendorPath('fonts', 'families', fontFile));
   const runs = [];
   for (const { segment } of clusters.segment(text)) {
@@ -91,4 +98,4 @@ function captionFontRuns(text, fontId = 'yahei') {
   return runs;
 }
 
-module.exports = { captionFontRuns, fallbackFamily };
+module.exports = { captionFontFamily, captionFontRuns, fallbackFamily, isBundledCaptionFont: (id) => bundledById.has(id) };

@@ -28,7 +28,7 @@ const { normalizeLook, chooseLooks, prepareLooks, lookGraph } = require('./visua
 const { normalizeLayers, normalizeTransform, normalizePackaging, packagingChoices, scheduleLayers } = require('./packaging.cjs');
 const { composeLayers, writeLayerTexts } = require('./packaging-render.cjs');
 const { visualMotion } = require('./layer-motion.cjs');
-const { fontFamily } = require('./text-style.cjs');
+const { captionFontFamily } = require('./caption-fonts.cjs');
 const { maxCandidates, minClipSeconds, minEdgeSilence, audioRate, withOutputFrames, pictureFrames, voiceLength, appendLegacyCaptionCues, pieces, repeatVisual, visualDuration, fitVisuals, fitAutomaticVisuals, fixedSpeedPolicy, fixedSpeedVisuals, checkSpeedWindow, placedVideoFrames, fitSegmentedVoice, fitWholeVoice, fitReferenceWhole } = require('./ui/voice-alignment.js');
 const vendorPath = require('./vendor-path.cjs');
 const { isMaterialPath } = require('./material-path.cjs');
@@ -426,7 +426,7 @@ function normalizeSubtitleStyle(value = {}) {
   const style = { size, textColor: textColor.toLowerCase(), outlineColor: outlineColor.toLowerCase(), position };
   if (value.layout !== undefined) style.layout = normalizeLayout(value.layout);
   if (value.font !== undefined) {
-    if (typeof value.font !== 'string' || !fontFamily(value.font)) throw new Error('请选择有效字幕字体。');
+    if (typeof value.font !== 'string' || !captionFontFamily(value.font)) throw new Error('请选择有效字幕字体。');
     style.font = value.font;
   }
   if (value.align !== undefined) {

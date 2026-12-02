@@ -2,9 +2,8 @@
 
 const fs = require('node:fs/promises');
 const path = require('node:path');
-const { fontFamily } = require('./text-style.cjs');
 const { formatSubtitles } = require('./subtitles.cjs');
-const { captionFontRuns, fallbackFamily } = require('./caption-fonts.cjs');
+const { captionFontFamily, captionFontRuns, fallbackFamily, isBundledCaptionFont } = require('./caption-fonts.cjs');
 const vendorPath = require('./vendor-path.cjs');
 
 function assColor(color) {
@@ -13,7 +12,7 @@ function assColor(color) {
 
 const legacyAlignment = { bottom: 2, middle: 10, top: 6, custom: 10 };
 function legacyStyle(style) {
-  const family = style?.font ? fontFamily(style.font) : process.platform === 'win32' ? 'Microsoft YaHei' : null;
+  const family = style?.font ? captionFontFamily(style.font) : process.platform === 'win32' ? 'Microsoft YaHei' : null;
   const margin = style?.margin ?? 16;
   const font = family ? 'FontName=' + family + ',' : '';
   const base =
@@ -227,12 +226,15 @@ async function writeCaptionTrack(options) {
   const { track, style, size, fps, directory, stem } = options;
   const filename = path.join(directory, captionFilename(stem, style));
   if (style?.layout?.mode !== 'auto') {
-    await fs.writeFile(filename, formatSubtitles(track, style), { flag: 'wx' });
+    const fontRuns = isBundledCaptionFont(style?.font) ? (text,escape) =>
+      captionFontRuns(text, style.font).map(run => run.fallback
+        ? '<font face="' + fallbackFamily + '">' + escape(run.text) + '</font>' : escape(run.text)).join('') : undefined;
+    await fs.writeFile(filename, formatSubtitles(track, style, fontRuns), { flag: 'wx' });
     return;
   }
   const [width, height] = size;
   const scale = Math.min(width, height) / 384;
-  const family = fontFamily(style.font ?? 'yahei');
+  const family = captionFontFamily(style.font ?? 'yahei');
   const prefix = header(size, style, family, scale);
   const items = new Map();
   const rows = track.cues.map((cue) => {

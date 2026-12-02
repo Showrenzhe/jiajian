@@ -67,6 +67,7 @@
   <script src="./visual-editor.js" defer></script>
   <script src="./batch-edit.js" defer></script>
   <script src="./track-organizer.js" defer></script>
+  <script src="./bundled-caption-fonts.js" defer></script>
   <script src="./text-presets.js" defer></script>
   <script src="./caption-inspector.js" defer></script>
   <script src="./layer-motion.js" defer></script>
@@ -744,7 +745,9 @@
                 </div>
                 <div class="caption-section-head"><h4>文字样式</h4></div>
                 <div class="caption-fields">
-                  <label class="caption-field">字体<select id="caption-font"><option value="yahei">微软雅黑</option><option value="heiti">黑体</option><option value="song">宋体</option><option value="kai">楷体</option><option value="fang">仿宋</option><option value="arial">Arial</option></select></label>
+                  <label class="caption-field">字体<select id="caption-font">
+                    <optgroup label="系统字体"><option value="yahei">微软雅黑</option><option value="bold">微软雅黑粗体</option><option value="heiti">黑体</option><option value="song">宋体</option><option value="kai">楷体</option><option value="fang">仿宋</option><option value="arial">Arial</option></optgroup>
+                  </select></label>
                   <div class="caption-field"><span id="caption-emphasis-label">字形</span><div class="caption-segments" role="group" aria-labelledby="caption-emphasis-label">
                     <label title="粗体"><input id="caption-bold" type="checkbox" aria-label="粗体"><b aria-hidden="true">B</b></label>
                     <label title="下划线"><input id="caption-underline" type="checkbox" aria-label="下划线"><u aria-hidden="true">U</u></label>
