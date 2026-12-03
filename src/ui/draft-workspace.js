@@ -316,6 +316,8 @@
       try {
         const result = await load();
         if (current !== request) return;
+        // Both library pages use these same cards. An unchanged refresh must keep the open menu and focus owner.
+        if (loaded && status.hidden && JSON.stringify(result) === JSON.stringify(drafts)) return;
         drafts = result;
         loaded = true;
         render();

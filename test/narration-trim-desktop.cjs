@@ -10,7 +10,7 @@ const { launchDesktop } = require('../src/desktop.cjs');
 const { inspectAsset } = require('../src/media.cjs');
 const { saveProject, loadProject } = require('../src/project-format.cjs');
 const { ffmpeg } = require('./fixtures.cjs');
-const { clickVisible } = require('./desktop-input.cjs');
+const { clickVisible, followSystemTheme, clickStudioCommand, openExportSheet, closeExportSheet } = require('./desktop-input.cjs');
 const { timing, narrationTimeline } = require('../src/ui/draft-transport.js');
 const { smartDefaults } = require('../src/ui/narration-trim.js');
 
@@ -63,6 +63,7 @@ async function run(root) {
   }});
   win.setContentSize(1366,768);win.show();win.focus();
   const wc=win.webContents;
+  await followSystemTheme(wc);
   wc.setBackgroundThrottling(false);
   const read=expr=>wc.executeJavaScript(expr,true);
   async function click(selector) {
@@ -130,10 +131,10 @@ async function run(root) {
       await fs.writeFile(path.join(process.env.JIAJIAN_NARRATION_EVIDENCE,'1366x768-'+theme+'.png'),image.toPNG());
     }
   }
-  await click('#save-project');
+  await clickStudioCommand('file','save-project',click);
   await wait(q('#notice')+'.textContent.includes("工程已保存")');
   assert.equal((await loadProject(saved)).config.narrationTrim.fadeMs,150);
-  await click('#open-project');
+  await clickStudioCommand('file','home-open-project',click);
   await wait(q('#notice')+'.textContent.includes("已打开工程")');
   assert.equal(await read(fade+'.value'),'150');
   await read(q(marker(0))+'.focus()');
@@ -162,19 +163,23 @@ async function run(root) {
   assert.ok(fadePoints.length>=2 && fadePoints.some(([, ,v])=>v>0 && v<.8),'实时硬切按当前淡出时长减小音量');
   for(const [t,,v] of fadePoints) assert.ok(Math.abs(v-(6-t)/.15)<.2,'实时音量对齐播放头');
   console.log('实时口播：句末 1.650 秒，停顿 '+(3-pauseTrim).toFixed(3)+' 秒。硬切倒数 150 ms 音量采样',fadePoints.map(([t,,v])=>[+t.toFixed(3),+v.toFixed(3)]));
+  await openExportSheet(wc,click);
   await click('#prepare-preview');
   await wait(q('.preview-composition')+' && !'+q('.preview-composition')+'.disabled');
   await click('.preview-composition');
-  await wait(q('#preview-name')+'.textContent==="混剪预览 1" && '+q('#preview')+'.readyState>=2');
+  await wait(q('#ce-player')+'.readyState>=2 && previewBatch.current?.index===0');
   const preview=path.join(root,'preview.mp4');
-  const response=await wc.session.fetch(await read(q('#preview')+'.currentSrc'));
+  const response=await wc.session.fetch(await read(q('#ce-player')+'.currentSrc'));
   assert.equal(response.status,200);
   await fs.writeFile(preview,Buffer.from(await response.arrayBuffer()));
+  await closeExportSheet(wc,click);
   // Reopening the saved document drops the generated batch. Export through the independent direct entry.
-  await click('#open-project');
+  await clickStudioCommand('file','home-open-project',click);
   await wait(q('#notice')+'.textContent.includes("已打开工程") && !'+q('.preview-composition')+' && !'+q('#start-export')+'.disabled');
+  await openExportSheet(wc,click);
   await click('#start-export');
   await wait(q('#output-status')+'.textContent.includes("已保存 1 条")');
+  await closeExportSheet(wc,click);
   const exports=(await fs.readdir(output)).filter(name=>name.endsWith('.mp4'));
   assert.equal(exports.length,1);
   const final=path.join(output,exports[0]);
@@ -197,10 +202,11 @@ async function run(root) {
     return +decoded.toFixed(3);
   });
   console.log('生成预览与独立直接导出相同 PCM 样本数',finalAudio.length/2,'实际归一化 RMS',gains);
-  await click('#title-home');
+  if (await read("document.querySelector('.app-frame').dataset.mode === 'montage'")) await clickStudioCommand('file','title-home',click);
+    else await click('#title-home');
   await wait(q('#home-create')+'?.checkVisibility() && !'+q('#home-create')+'.disabled && !document.getAnimations().some(a=>a.effect?.target?.contains('+q('#home-create')+') && a.playState==="running")');
   await click('#home-create');
-  await wait(mode+'.value==="smart" && '+fade+'.value==="100"');
+  await wait(mode+'.value==="smart" && '+fade+'.value==="150"');
   console.log('旧工程手动启用、参数、撤销重做、保存重开、新工程默认、键盘裁短说明、明暗紧凑窗口均通过。');
 }
 async function main() {

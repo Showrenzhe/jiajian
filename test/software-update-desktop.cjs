@@ -1,6 +1,7 @@
 'use strict';
 
-const { clickVisible } = require('./desktop-input.cjs');
+
+const {clickVisible, followSystemTheme} = require('./desktop-input.cjs');
 
 const assert = require('node:assert/strict');
 const fs = require('node:fs/promises');
@@ -93,6 +94,7 @@ async function run() {
   }
   const debuggerApi = win.webContents.debugger;
   debuggerApi.attach();
+  await followSystemTheme(win.webContents);
   await debuggerApi.sendCommand('Emulation.setFocusEmulationEnabled', { enabled: true });
   async function press(key, windowsVirtualKeyCode, modifiers = 0) {
     for (const type of ['keyDown', 'keyUp']) {
@@ -109,16 +111,11 @@ async function run() {
   assert.ok(await read(`(() => {
     const entry = document.querySelector('.titlebar #software-update-entry');
     const group = entry?.closest('#titlebar-update');
-    const palette = document.querySelector('#command-palette-entry');
-    const shortcuts = document.querySelector('#cut-shortcuts-entry');
-    const help = document.querySelector('#editing-help-entry');
+    const shortcuts = document.querySelector('.studio-home-links [data-command="cut-shortcuts-entry"]');
     const settings = document.querySelector('#app-settings');
-    return entry?.checkVisibility() && entry.textContent.includes('软件更新') &&
-      shortcuts?.checkVisibility() && settings?.checkVisibility() &&
-      group?.nextElementSibling === palette && palette.nextElementSibling === shortcuts && shortcuts.nextElementSibling === help && help.nextElementSibling === settings &&
-      group.getBoundingClientRect().right <= shortcuts.getBoundingClientRect().left &&
-      shortcuts.getBoundingClientRect().right <= settings.getBoundingClientRect().left;
-  })()`), 'The title bar should show Updates, Shortcuts and Settings in order');
+    return entry?.checkVisibility() && entry.textContent.includes('软件更新') && shortcuts?.checkVisibility() &&
+      settings?.checkVisibility() && group.getBoundingClientRect().right <= settings.getBoundingClientRect().left;
+  })()`), 'Available updates and Settings should be reachable from the title bar and Shortcuts from the launcher');
   assert.match(await textOf('update-notice'), /发现新版本 0\.6\.4/);
   await expectBadge(version);
   assert.equal(await read('document.getElementById("software-update-entry").title'), '佳剪 v0.6.4 可更新');
@@ -166,21 +163,17 @@ async function run() {
   await until('!document.getElementById("update-dialog").open && document.activeElement.id === "software-update-entry"');
   await expectBadge(version);
   await press('Tab', 9);
-  assert.equal(await read('document.activeElement.id'), 'command-palette-entry');
+  assert.equal(await read('document.activeElement.id'), 'app-settings');
   await press('Tab', 9, 8); // Shift+Tab moves back to the update entry.
   assert.ok(await read(`(() => {
     const entry = document.querySelector('#software-update-entry:focus-visible');
     return entry && getComputedStyle(entry, '::after').content.includes(entry.title);
   })()`), 'A keyboard user should see the available version on focus');
   await press('Tab', 9);
-  await press('Tab', 9);
-  assert.equal(await read('document.activeElement.id'), 'cut-shortcuts-entry');
-  await press('Tab', 9);
-  assert.equal(await read('document.activeElement.id'), 'editing-help-entry');
-  await press('Tab', 9);
   assert.equal(await read('document.activeElement.id'), 'app-settings');
   await press('Enter', 13);
   await until('document.getElementById("cloud-settings-dialog")?.open');
+  await read(`document.querySelector('.studio-settings-pages [data-page="appearance"]').click()`);
   assert.ok(await read('document.getElementById("appearance-settings").checkVisibility()'));
   assert.equal(await read('document.querySelector("#cloud-settings-dialog #software-update-entry")'), null);
   await press('Escape', 27);

@@ -36,13 +36,8 @@ SOFTWARE.
 #music-mix-settings .line-field, #music-mix-values .p-switch { margin: 3px 0; min-height: 26px; }
 #music-mix-settings :is(input[type=number], select) { min-height: 26px; padding-block: 2px; }
 
-/* The selected segment moves on the common track. Keyboard and pointer selection
-   both update aria-selected through the app's existing tablist implementation. */
 #inspector-tabs.p-segmented {
   --p-seg-count: 5;
-  --p-seg-index: 0;
-  position: relative;
-  isolation: isolate;
   display: grid;
   grid-template-columns: repeat(var(--p-seg-count), minmax(0, 1fr));
   gap: 0;
@@ -52,20 +47,6 @@ SOFTWARE.
   background: color-mix(in srgb, var(--ink) 7%, transparent);
 }
 
-#inspector-tabs.p-segmented::before {
-  content: "";
-  position: absolute;
-  pointer-events: none;
-  top: 2px;
-  bottom: 2px;
-  left: 2px;
-  width: calc(100% / var(--p-seg-count) - 4px);
-  border-radius: 6px;
-  background: light-dark(var(--surface), #52565e);
-  box-shadow: 0 1px 3px rgb(20 28 36 / 16%);
-  transform: translateX(calc(var(--p-seg-index) * (100% + 4px)));
-  transition: transform .25s cubic-bezier(.3, 1.1, .4, 1);
-}
 #inspector-tabs .inspector-tab {
   position: relative;
   min-height: 30px;
@@ -136,7 +117,7 @@ SOFTWARE.
 .batch-seed-actions { display: flex; flex-wrap: wrap; gap: 6px; }
 #batch-generation-summary { white-space: pre-line; }
 @media (prefers-reduced-motion: reduce) {
-  #inspector-tabs.p-segmented::before, .p-switch > input + span, .p-switch > input + span::after { transition: none; }
+  .p-switch > input + span, .p-switch > input + span::after { transition: none; }
 }
 @media (forced-colors: active) {
   #inspector-tabs .inspector-tab[aria-selected="true"] { outline: 1px solid Highlight; outline-offset: -2px; }

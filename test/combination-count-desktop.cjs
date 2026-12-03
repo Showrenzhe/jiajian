@@ -9,7 +9,7 @@ const { app } = require('electron');
 const { launchDesktop } = require('../src/desktop.cjs');
 const { createDraftStore } = require('../src/draft-store.cjs');
 const { inspectAsset } = require('../src/media.cjs');
-const { clickVisible } = require('./desktop-input.cjs');
+const { clickVisible, clickStudioCommand, openExportSheet, closeExportSheet } = require('./desktop-input.cjs');
 const { ffmpeg } = require('./fixtures.cjs');
 
 app.disableHardwareAcceleration();
@@ -47,7 +47,10 @@ async function run() {
   async function waitFor(code, message) {
     const until = Date.now() + 20000;
     while (!await read(code)) {
-      if (Date.now() >= until) throw new Error(message);
+      if (Date.now() >= until) {
+        const state=await read(`({mode,operation,max:document.querySelector('#count').max,notice:document.querySelector('#notice').textContent,tracks:[...document.querySelectorAll('[data-control-key] [data-track-action="disabled"]')].map(b=>[b.closest('[data-control-key]').dataset.controlKey,b.ariaPressed]),dialog:document.querySelector('dialog:modal')?.id})`);
+        throw new Error(message+' '+JSON.stringify(state));
+      }
       await delay(40);
     }
   }
@@ -71,9 +74,11 @@ async function run() {
     const element=selector=>'document.querySelector('+JSON.stringify(selector)+')';
     const reachable=selector=>'(()=>{const b='+element(selector)+';if(!b?.checkVisibility() || b.disabled)return false;const r=b.getBoundingClientRect();return b.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2));})()';
     async function openVoiceDraft() {
-      await click('#title-home');
+      await clickStudioCommand('file','title-home',click);
       await waitFor(reachable(card),'显示可打开的双口播草稿');
       await click(card);
+      await waitFor('mode==="montage" && !operation && '+reachable(toggle('whole0')),'整段双口播应载入并显示可操作的轨道');
+      await read('new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(()=>resolve(true))))');
     }
     await openVoiceDraft();
     const max=expected=>waitFor(element('#count')+'.max==="'+expected+'"','有效组合数应为 '+expected);
@@ -91,6 +96,7 @@ async function run() {
     await waitFor(element(toggle('caption1'))+'?.ariaPressed==="true"','草稿重开恢复字幕禁用');
     for(const lane of ['whole0','vis0']) assert.equal(await read(element(toggle(lane))+'.ariaPressed'),'true');
     async function verifyBatch(picture,voice,subtitles) {
+      await openExportSheet(contents,click);
       await waitFor(reachable('#prepare-preview'),'双候选草稿可生成预览');
       await click('#prepare-preview');
       const row='#preview-batch-list li';
@@ -98,6 +104,8 @@ async function run() {
       assert.match(await read(element(row+' .batch-clips')+'.textContent'),new RegExp(picture));
       assert.equal(await read(element(row+' .batch-subtitles')+'.hidden'),!subtitles);
       if(subtitles) assert.match(await read(element(row+' .batch-subtitles')+'.textContent'),new RegExp(subtitles));
+      await closeExportSheet(contents,click);
+      await waitFor(element('#timeline-tracks-tab')+'.checkVisibility()','返回剪辑时间线');
       await click('#timeline-tracks-tab');
     }
     await verifyBatch('blue','B.wav',null);

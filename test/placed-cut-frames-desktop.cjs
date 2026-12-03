@@ -98,11 +98,11 @@ async function check() {
     // millisecond times, so this lands just before project frame 670.
     await read("document.querySelector('[data-timeline-marker]').click()");
     await waitFor(()=>read('Math.abs(timeline.playheadTime-11.166)<.0001'), 'reported edit on the ruler');
-    await waitFor(()=>read("document.querySelector('#preview-hint').checkVisibility() || (document.querySelector('#preview').readyState>=2 && !document.querySelector('#preview').seeking)"), 'paused source monitor');
+    await waitFor(()=>read("Array.from(document.querySelectorAll('.draft-transport-preview:not([hidden]) video.draft-main:not([hidden])')).some(v=>v.readyState>=2 && !v.seeking)"), 'paused composition monitor has its decoded frame');
     const markerFrom = frames.length;
     await waitFor(()=>frames.length>=markerFrom+7, 'paused marker compositor samples');
     record('paused ruler at shot 7 tail',frames.slice(-3),['lime']);
-    if(await read("document.querySelector('#preview-hint').checkVisibility()")) failures.push('paused ruler entered the empty state');
+    if(!await read("timeline.draftState()?.visual")) failures.push('paused ruler entered the empty state');
     await read("document.querySelector('.sequence-video [data-drop-shot]').click()");
     const play = () => read("document.querySelector('#timeline-play').click()");
     const seek = at => read('timeline.seekDraft(' + at + ')');

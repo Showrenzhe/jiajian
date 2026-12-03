@@ -1,7 +1,7 @@
 'use strict';
 process.env.JIAJIAN_TEST_LOOPBACK = '1';
 
-const { clickVisible } = require('./desktop-input.cjs');
+const { clickVisible, clickStudioCommand, openExportSheet, closeExportSheet } = require('./desktop-input.cjs');
 
 const assert = require('node:assert/strict');
 const { once } = require('node:events');
@@ -191,7 +191,7 @@ async function run() {
         const get = (id) => document.getElementById(id)?.textContent;
         const audio = document.querySelector('#cloud-tts-audio');
         return { notice: get('notice'), service: get('cloud-tts-service'), status: get('cloud-tts-status'),
-          settings: get('cloud-settings-status'),
+          mode,operation,shots:shots.map(row=>row.length),settings: get('cloud-settings-status'),
           output: get('output-status'), ready: audio?.readyState, audioError: audio?.error?.message };
       })()`);
       throw new Error(`${message}: ${JSON.stringify(state)}`);
@@ -309,8 +309,10 @@ async function run() {
     assert.equal(await js('document.querySelector("#narration-name").textContent'), '未添加');
     await click('#open-project');
     await waitFor('document.querySelector("#notice").textContent.includes("已打开工程") && document.querySelector("#narration-name").textContent.includes("配音-")', '应从磁盘恢复音频和字幕');
-    await click('#start-export');
+    await openExportSheet(win.webContents);
+    await clickVisible(win.webContents,'#start-export');
     await waitFor('document.querySelector("#output-status").textContent.includes("已保存 1 条") && document.querySelector("#cancel-export").hidden', '应输出带云端配音的真实 MP4');
+    await closeExportSheet(win.webContents);
     const [mp4] = (await fs.readdir(exportDir)).filter((file) => file.endsWith('.mp4'));
     const output = path.join(exportDir, mp4);
     const info = await inspectAsset(output, 'video');
@@ -321,17 +323,22 @@ async function run() {
     for (let offset = 0; offset + 1 < pcm.length; offset += 2) peak = Math.max(peak, Math.abs(pcm.readInt16LE(offset)));
     assert.ok(pcm.length > 24000 && peak > 800, '成片音轨应包含实际口播声音');
     async function whitePixels(file, at) {
-      const bytes = await ffmpeg(['-ss', String(at), '-i', file, '-an', '-vf', 'scale=320:180', '-frames:v', '1',
-        '-threads', '1', '-f', 'rawvideo', '-pix_fmt', 'rgb24', 'pipe:1']);
-      assert.equal(bytes.length, 320 * 180 * 3);
+      // Measure export pixels at the native display size. Squashing portrait video to
+      // 320 × 180 discards the bright center of narrow strokes before the threshold.
+      const {width,height}=await inspectAsset(file,'video');
+      const png=await ffmpeg(['-ss',String(at),'-i',file,'-an','-frames:v','1','-threads','1','-c:v','png','-f','image2pipe','pipe:1']);
+      const image=require('electron').nativeImage.createFromBuffer(png);
+      assert.deepEqual(image.getSize(),{width,height});
+      const bytes=image.toBitmap();
+      assert.equal(bytes.length,width*height*4);
       let white = 0;
-      for (let offset = 0; offset < bytes.length; offset += 3) {
+      for (let offset = 0; offset < bytes.length; offset += 4) {
         if (bytes[offset] > 165 && bytes[offset + 1] > 165 && bytes[offset + 2] > 165) white += 1;
       }
       return white;
     }
     const [before, during] = await Promise.all([whitePixels(output, 0.12), whitePixels(output, 0.6)]);
-    assert.ok(during > before + 15, `字幕应在时间段内烧录，前 ${before}，中 ${during}`);
+    assert.ok(during > before + 100, `字幕应在时间段内烧录，前 ${before}，中 ${during}`);
     assert.deepEqual(open, []);
     assert.deepEqual(save, []);
     assert.deepEqual(fixture.errors, []);
@@ -400,18 +407,24 @@ async function run() {
     assert.deepEqual(seeded.config.generatedCaptions[seedId].cues, [seedCue], '字幕应只包含接口返回的对白和时间码');
     await fs.mkdir(seedExportDir);
     open.push({ title: '选择导出目录', file: seedExportDir });
-    await click('#start-export');
+    await openExportSheet(win.webContents);
+    await clickVisible(win.webContents,'#start-export');
     await waitFor('document.querySelector("#output-status").textContent.includes("已保存 1 条") && document.querySelector("#cancel-export").hidden', '应导出带 Seed Audio 和字幕的真实 MP4');
+    await closeExportSheet(win.webContents);
     const [seedMp4] = (await fs.readdir(seedExportDir)).filter((file) => file.endsWith('.mp4'));
     const seedOutput = path.join(seedExportDir, seedMp4);
     assert.notEqual((await inspectAsset(seedOutput, 'video')).audioIndex, null);
     const [seedBefore, seedDuring] = await Promise.all([whitePixels(seedOutput, 0.12), whitePixels(seedOutput, 0.6)]);
-    assert.ok(seedDuring > seedBefore + 15, `Seed 字幕应只在对白时间内烧录，前 ${seedBefore}，中 ${seedDuring}`);
+    assert.ok(seedDuring > seedBefore + 100, `Seed 字幕应只在对白时间内烧录，前 ${seedBefore}，中 ${seedDuring}`);
 
-    open.push({ title: '选择分镜素材', file: video });
-    await click('#import-materials');
-    await waitFor('document.querySelectorAll("#shots .asset").length === 2', '应为分段批次准备两个分镜');
-    await clickVisible(win.webContents, '#title-home');
+    const clipCard='.material-tile[data-material-id]';
+    await clickVisible(win.webContents,clipCard,'right');
+    await clickVisible(win.webContents,'#material-context-target');
+    await waitFor('document.querySelector("#material-add-dialog").open','应能从素材菜单指定分镜目标');
+    await setFields([['#material-add-target','new','change']]);
+    await clickVisible(win.webContents,'#material-add-confirm');
+    await waitFor('shots.length === 2 && shots.every(row=>row.length===1)', '应为分段批次准备两个单候选分镜');
+    await clickStudioCommand('file','title-home',selector=>clickVisible(win.webContents,selector));
     await waitFor('document.querySelector(".app-frame").dataset.mode === "home"', '返回首页后应显示本地创作入口');
     await clickVisible(win.webContents, '#tab-script');
     await waitFor('document.querySelectorAll(".script-dialogue").length > 0', '应打开脚本创作工作区');
@@ -486,15 +499,17 @@ async function run() {
     await waitFor(`document.querySelector('#notice').textContent.includes('已打开工程') && ${segmentedLanes}`, '重开工程应恢复两个独立口播片段');
     await fs.mkdir(segmentedExportDir);
     open.push({ title: '选择导出目录', file: segmentedExportDir });
-    await click('#start-export');
+    await openExportSheet(win.webContents);
+    await clickVisible(win.webContents,'#start-export');
     await waitFor('document.querySelector("#output-status").textContent.includes("已保存 1 条") && document.querySelector("#cancel-export").hidden', '恢复的两个口播片段应可实际导出');
+    await closeExportSheet(win.webContents);
     const [segmentMp4] = (await fs.readdir(segmentedExportDir)).filter((file) => file.endsWith('.mp4'));
     const segmentOutput = path.join(segmentedExportDir, segmentMp4);
     const segmentedInfo = await inspectAsset(segmentOutput, 'video');
     assert.notEqual(segmentedInfo.audioIndex, null);
     assert.ok(Math.abs(segmentedInfo.duration - 1.8) < 0.1, '成片应保留一次连续朗读的总长度');
     const [segmentBefore, segmentDuring] = await Promise.all([whitePixels(segmentOutput, 0.9), whitePixels(segmentOutput, 1.3)]);
-    assert.ok(segmentDuring > segmentBefore + 15, '第二条口播的字幕应使用对应分镜的成片时间');
+    assert.ok(segmentDuring > segmentBefore + 100, '第二条口播的字幕应使用对应分镜的成片时间');
     await click('#inspector-tab-narration');
     await click('#cloud-narration');
     await waitFor('document.querySelector("#cloud-tts-dialog").open && !document.querySelector("#cloud-tts-generate").disabled', '重新打开配音时应保留随机音色设置');

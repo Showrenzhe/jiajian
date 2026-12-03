@@ -37,22 +37,28 @@
     node.style.fontFamily = '"'+family+'","'+fallback+'",sans-serif';
     node.style.fontWeight = s.font==='bold' ? '700' : '400';
     node.style.color = color;
-    node.style.webkitTextStroke = (s.outlineWidth*factor)+'px '+s.outlineColor;
+    const length=value=>typeof factor==='string' ? 'calc('+value+' * '+factor+')' : value*factor+'px';
+    node.style.webkitTextStroke = length(s.outlineWidth)+' '+s.outlineColor;
     node.style.paintOrder = 'stroke fill';
     node.style.backgroundColor = s.background ? s.backgroundColor+Math.round(s.backgroundOpacity*255).toString(16).padStart(2,'0') : 'transparent';
-    node.style.textShadow = s.shadow ? (s.shadowX*factor)+'px '+(s.shadowY*factor)+'px 0 '+s.shadowColor : 'none';
+    node.style.textShadow = s.shadow ? length(s.shadowX)+' '+length(s.shadowY)+' 0 '+s.shadowColor : 'none';
   };
 
   // Timed text in the draft player uses the same typefaces and stroke treatment as the inspector.
+  const textObservers=new WeakMap();
+  window.unmountDraftText=node=>{
+    textObservers.get(node)?.disconnect();
+    node.remove();
+  };
   window.mountDraftText = (entry, frame) => {
     const style=entry.appearance, layer=style.kind==='text';
     const custom=layer || style.position==='custom';
     const align=custom?'center':style.align ?? 'center', position=style.position ?? 'bottom';
     const node=el('div');
     node.className='draft-text-overlay';
-    const height=frame.clientHeight || 288;
     const automatic = !layer && style.layout?.mode === 'auto';
-    const unit=automatic ? Math.min(frame.clientWidth,height)/384 : layer ? height/1080 : height/288;
+    const captionSize = 'var(--draft-caption-size, '+(style.size ?? 18)+')';
+    const unit=automatic ? '(1cqmin / 3.84)' : layer ? '(1cqh / 10.8)' : '(1cqh / 2.88)';
     window.previewTextAppearance(node,layer?style.textStyle:style,layer?style.color ?? '#ffffff':style.textColor ?? '#ffffff',unit);
     const margin=(style.margin ?? 16)/288*100;
     const x=custom ? (layer?(style.x ?? .5)*100:style.x ?? 50) : align==='left'?margin:align==='right'?100-margin:50;
@@ -62,7 +68,7 @@
     Object.assign(node.style,{left:x+'%',top:y+'%',textAlign:align,
       transform:'translate('+dx+'%, '+dy+'%) rotate('+(style.rotation ?? 0)+'deg)',
       opacity:String(style.opacity ?? 1),
-      fontSize:(layer?(style.fontSize ?? 48)*(style.scale ?? 1)/10.8:(style.size ?? 18)/2.88)+'cqh'});
+      fontSize:layer ? (style.fontSize ?? 48)*(style.scale ?? 1)/10.8+'cqh' : 'calc('+captionSize+' * 1cqh / 2.88)'});
     if (automatic) {
       // Container units follow a resized player. Percentages in translate refer to the text block.
       const edge = (style.margin ?? 16)/3.84+'cqmin';
@@ -75,7 +81,7 @@
       };
       const family = previewFamily(style.font);
       Object.assign(node.style,{left:'0',top:'0',fontFamily:'"'+family+'","Jiajian Caption Fallback",sans-serif',
-        textAlign:style.align ?? 'center',fontSize:'calc('+((style.size ?? 18)/3.84)+'cqmin * var(--caption-fit, 1))',
+        textAlign:style.align ?? 'center',fontSize:'calc('+captionSize+' * 1cqmin / 3.84 * var(--caption-fit, 1))',
         webkitTextStrokeWidth:'calc('+stroke+' * var(--caption-fit, 1))', transform:'translate('+place(anchorX,dx,'w')+', '+place(anchorY,dy,'h')+')',
         maxWidth:'none',whiteSpace:'pre',overflowWrap:'normal'});
     }
@@ -83,7 +89,7 @@
       if(style.bold) node.style.fontWeight='700';
       if(style.italic) node.style.fontStyle='italic';
       if(style.underline) node.style.textDecoration='underline';
-      node.style.letterSpacing=automatic ? 'calc('+((style.spacing ?? 0)/3.84)+'cqmin * var(--caption-fit, 1))' : ((style.spacing ?? 0)*unit)+'px';
+      node.style.letterSpacing=automatic ? 'calc('+((style.spacing ?? 0)/3.84)+'cqmin * var(--caption-fit, 1))' : 'calc('+(style.spacing ?? 0)+' * '+unit+')';
     }
     let offset=0;
     const marks=(entry.highlights ?? []).filter(mark=>mark.word);
@@ -100,16 +106,26 @@
     }
     frame.append(node);
     if (automatic && style.layout.safeArea) {
-      function fit() {
-        if (!node.isConnected || !frame.clientWidth) return;
-        const size = Math.min(frame.clientWidth,frame.clientHeight)/384;
-        const stroke = 2*(style.outlineWidth ?? 2)*size;
-        const scale = Math.min(1, (frame.clientWidth*.8-stroke)/Math.max(1,node.offsetWidth),
-          (frame.clientHeight*.8-stroke)/Math.max(1,node.offsetHeight));
-        if (scale < 1) node.style.setProperty('--caption-fit',String(scale*.98));
-      }
-      fit();
-      if (document.fonts.status === 'loading') document.fonts.ready.then(fit);
+      // ResizeObserver delivers computed sizes after layout, including late font
+      // replacement. Repeated scrubs never synchronously lay out the timeline.
+      let frameBox,textBox,currentScale=1;
+      const observer=new ResizeObserver(changes=>{
+        for(const {target,contentRect} of changes) {
+          if(target===frame) frameBox=contentRect; else textBox=contentRect;
+        }
+        if(!frameBox?.width || !textBox?.width || !textBox.height) return;
+        const stroke=2*(style.outlineWidth ?? 2)*Math.min(frameBox.width,frameBox.height)/384;
+        const factor=Math.min((frameBox.width*.8-stroke)/textBox.width,(frameBox.height*.8-stroke)/textBox.height);
+        // Reset to natural size when it fits; leave a small margin for font rounding.
+        const next=factor*currentScale>=1 ? 1 : Math.max(.01,factor*currentScale*.98);
+        if(Math.abs(next-currentScale)>.01) {
+          currentScale=next;
+          node.style.setProperty('--caption-fit',String(next));
+        }
+      });
+      observer.observe(frame);
+      observer.observe(node);
+      textObservers.set(node,observer);
     }
     return node;
   };

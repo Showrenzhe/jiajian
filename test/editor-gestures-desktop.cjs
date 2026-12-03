@@ -7,7 +7,7 @@ const path = require('node:path');
 const { setTimeout: delay } = require('node:timers/promises');
 const { app, nativeImage } = require('electron');
 const { launchDesktop } = require('../src/desktop.cjs');
-const { clickVisible } = require('./desktop-input.cjs');
+const {clickVisible, followSystemTheme} = require('./desktop-input.cjs');
 
 app.disableHardwareAcceleration();
 
@@ -21,6 +21,7 @@ async function check() {
   } });
   const wc = win.webContents;
   wc.debugger.attach();
+  await followSystemTheme(wc);
   wc.setBackgroundThrottling(false);
   const read = expression => wc.executeJavaScript(expression,true);
   const q = selector => 'document.querySelector('+JSON.stringify(selector)+')';
@@ -45,9 +46,15 @@ async function check() {
     do { if(await read(expression)) return; await delay(30); } while(Date.now()<until);
     throw new Error(message);
   }
+  async function capture(selector,label,height) {
+    const file = process.env.JIAJIAN_TEST_SCREENSHOT;
+    if (!file) return;
+    const clip = await read(`(()=>{const r=${q(selector)}.getBoundingClientRect();return {x:r.x,y:r.y,width:r.width,height:Math.min(r.height,${height}),scale:1}})()`);
+    const {data} = await wc.debugger.sendCommand('Page.captureScreenshot',{clip});
+    await fs.writeFile(file.replace(/\.png$/, '-'+label+'.png'),Buffer.from(data,'base64'));
+  }
   const panel = q('#player-pane');
   const coordinates = () => read(`(()=>{const {left,top}=${panel}.getBoundingClientRect();return [left,top]})()`);
-  const style = () => read("[...['position','x','y'].map(key=>document.getElementById('caption-'+key).value)]");
   try {
     win.setContentSize(1120,810);
     await click('#home-import');
@@ -55,13 +62,16 @@ async function check() {
     const picture = q('.player-picture');
     const scaledWidth = factor => picture+'.offsetWidth>0 && Math.abs('+picture+'.getBoundingClientRect().width-'+picture+'.offsetWidth*'+factor+')<2';
     const zoom = q('#player-zoom');
-    await click('#player-zoom');
+    // Opening the workspace changes the transport width and can move its ratio control into More.
+    await read('document.activeViewTransition?.finished.then(()=>true).catch(()=>true) ?? true');
+    await read('new Promise(done=>requestAnimationFrame(()=>requestAnimationFrame(()=>done(true))))');
+    await clickVisible(wc,'#player-zoom','left',{stableFrames:3});
     await wait(zoom+'.matches(":open")','应打开预览缩放选项');
     await key('End',35);
     await key('Enter',13);
     await wait(zoom+'.value==="2" && '+scaledWidth(2),'缩放应把实际显示画面放大两倍');
     assert.ok(await read(zoom+'.matches(":focus-visible") && getComputedStyle('+zoom+'.parentElement).outlineStyle==="solid"'),'键盘调整缩放时放大镜按钮应显示焦点');
-    await click('#player-zoom');
+    await clickVisible(wc,'#player-zoom','left',{stableFrames:3});
     await wait(zoom+'.matches(":open")','应能再次打开预览缩放选项');
     await key('Home',36);
     await key('ArrowDown',40);
@@ -104,42 +114,62 @@ async function check() {
     await click('#caption-cancel-preset');
     assert.equal(await read('document.activeElement.id'),'caption-save-preset');
 
-    const preview = '#caption-preview-canvas', large = '#caption-zoom-canvas';
-    const original = await style();
-    const commits = await read("window.captionCommits=0;document.querySelector('#caption-position').addEventListener('input',()=>window.captionCommits++);window.captionCommits");
-    assert.equal(commits,0);
-    for (const target of [preview,large]) {
-      if (target===large) await click('#caption-enlarge');
-      const start = await point(target,.3,.2), end = await point(target,.6,.65);
-      await mouse('mousePressed',start);
-      await mouse('mouseMoved',end);
-      await key('Escape',27);
-      await mouse('mouseReleased',end);
-      assert.deepEqual(await style(),original,target+' 取消应保留工程位置');
-      assert.equal(await read('window.captionCommits'),0);
-      if (target===large) assert.ok(await read(q('#caption-zoom-dialog')+'.open'),'第一层 Esc 应只取消手势');
-    }
-    const start = await point(large,.3,.2), end = await point(large,.6,.65);
+    const range = '#caption-size-slider';
+    const sizeState = () => read("[document.querySelector('#caption-size-slider').valueAsNumber, document.querySelector('#caption-size').valueAsNumber, montageConfig().subtitleStyle.size, timelineState().subtitleStyle.size]");
+    const before = (await sizeState())[0];
+    const start = await point(range,(before-8)/64), end = await point(range,.82), back = await point(range,.42);
     await mouse('mousePressed',start);
     await mouse('mouseMoved',end);
-    await mouse('mouseReleased',end);
-    assert.deepEqual(await style(),['custom','60','65'],'放大的预览应一次提交最终坐标');
-    assert.equal(await read('window.captionCommits'),1);
-    await key('Escape',27);
-    await wait('document.activeElement.id==="caption-enlarge"','放大预览应返回检查器入口');
+    const high = (await sizeState())[0];
+    assert.ok(high>before+20,'持续拖动字号滑块时应更新工程，实际 '+high);
+    assert.deepEqual(await sizeState(),Array(4).fill(high));
+    await mouse('mouseMoved',back);
+    const result = (await sizeState())[0];
+    assert.ok(result<high && result>before,'松手前应能向回拖动');
+    await mouse('mouseReleased',back);
+    assert.deepEqual(await sizeState(),Array(4).fill(result));
+    await capture('.caption-field:has(#caption-size-slider)','caption-size',70);
+    await click('#track-undo');
+    assert.deepEqual(await sizeState(),Array(4).fill(before),'一次撤销恢复拖动前字号');
+    await click('#track-redo');
+    assert.deepEqual(await sizeState(),Array(4).fill(result));
+    await click('#inspector-tab-subtitles');
+    await click(range);
+    const clicked = (await sizeState())[0];
+    await key('ArrowRight',39);
+    assert.deepEqual(await sizeState(),Array(4).fill(clicked+1),'键盘调整和鼠标拖动共用字号');
+    assert.ok(await read("!document.querySelector('#caption-preview-pane, #caption-zoom-dialog')"));
 
     for (const [scheme,motion,colors,duration] of [['light','no-preference','none',true],['dark','reduce','none',false],['dark','no-preference','active',false]]) {
       await wc.debugger.sendCommand('Emulation.setEmulatedMedia',{features:[
         {name:'prefers-color-scheme',value:scheme},{name:'prefers-reduced-motion',value:motion},{name:'forced-colors',value:colors},
       ]});
       for (const open of [false,true]) {
-        await click('#caption-preview-pane summary');
-        const state = await read(`(()=>{const pane=${q('#caption-preview-pane')},css=getComputedStyle(pane,'::details-content');
+        await click('.caption-section:has(#caption-size-slider) summary');
+        const state = await read(`(()=>{const pane=${q('.caption-section:has(#caption-size-slider)')},css=getComputedStyle(pane,'::details-content');
           return {open:pane.open,moves:css.transitionProperty.includes('block-size') && parseFloat(css.transitionDuration)>0}})()`);
         assert.deepEqual(state,{open,moves:duration},scheme+' / '+motion+' / '+colors+' 折叠状态和动效');
       }
     }
-    console.log('播放器悬浮归位、字幕预览取消与提交、预设焦点及检查器折叠通过。');
+    for (const [scheme,width] of [['light',1024],['dark',1640]]) {
+      win.setContentSize(width,810);
+      await wc.debugger.sendCommand('Emulation.setEmulatedMedia',{features:[
+        {name:'prefers-color-scheme',value:scheme},{name:'prefers-reduced-motion',value:'reduce'},
+      ]});
+      await click('#inspector-tab-narration');
+      await wait('document.documentElement.dataset.theme==='+JSON.stringify(scheme),'检查器应显示'+scheme+'外观');
+      const geometry = await read(`(()=>{
+        const [title,format,action]=['#export-heading','#output-format','#inspector-output-settings'].map(id=>document.querySelector(id).getBoundingClientRect());
+        const tabs=document.querySelector('#inspector-tabs'),area=tabs.getBoundingClientRect();
+        const buttons=[...tabs.querySelectorAll('[role=tab]')];
+        return {gap:format.left-title.right, separate:action.left>=format.right,
+          onlyOne:buttons.filter(b=>b.getAttribute('aria-selected')==='true').length===1 && getComputedStyle(tabs,'::before').content==='none',
+          fits:buttons.every(b=>{const r=b.getBoundingClientRect();return r.left>=area.left && r.right<=area.right && b.scrollWidth<=b.clientWidth+1})};
+      })()`);
+      assert.ok(geometry.gap>=0 && geometry.gap<=12 && geometry.separate && geometry.fits && geometry.onlyOne,scheme+' '+JSON.stringify(geometry));
+      await capture('#montage-inspector','inspector-'+scheme,154);
+    }
+    console.log('播放器悬浮归位、字幕字号拖动、撤销和键盘调整、预设焦点及检查器折叠通过。');
   } finally { wc.debugger.detach();win.destroy(); }
 }
 

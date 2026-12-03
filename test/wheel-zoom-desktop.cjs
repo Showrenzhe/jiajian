@@ -68,7 +68,7 @@ async function run() {
       return { x, y };
     })()`);
   }
-  const materials = '#materials-pane';
+  const materials = '.studio-library-content';
   const thumb = '#material-list .material-thumbnail';
   const width = selector => read(`document.querySelector(${JSON.stringify(selector)}).getBoundingClientRect().width`);
   const setting = () => read('document.querySelector("#track-zoom").valueAsNumber');

@@ -18,7 +18,7 @@ const { launchDesktop } = require('../src/desktop.cjs');
 const { inspectAsset } = require('../src/media.cjs');
 const { saveProject } = require('../src/project-format.cjs');
 const { fixtures, ffmpeg } = require('./fixtures.cjs');
-const { clickVisible } = require('./desktop-input.cjs');
+const { clickVisible, clickStudioCommand, openExportSheet, closeExportSheet } = require('./desktop-input.cjs');
 
 const large = process.argv.includes('--large');
 const paired = process.argv.includes('--paired');
@@ -35,6 +35,7 @@ const project = path.join(root, '基准.sdworkbench');
 const batchProject = path.join(root, '批量基准.sdworkbench');
 const profile = path.join(root, 'profile');
 app.setPath('userData', profile);
+app.on('window-all-closed', () => {});
 
 function sourceFingerprint() {
   const src = path.resolve(__dirname, '../src');
@@ -54,7 +55,7 @@ async function makeProject() {
     ({ id: ids[(index + lane) % ids.length], start: 0, end: 1, videoLane: lane })));
   // The two crossed slots otherwise both contain blue. Keep the same gesture
   // geometry and use red at its destination to verify both ends of the swap.
-  if (paired) shots[4][1].id = 'red';
+  if (large) shots[4][1].id = 'red';
   const config = {
     shots, ratio: '16:9', resolution: 720, fps: 30, fit: 'fit', keepAudio: true,
     priority: 'picture', unordered: false, useOriginal: true, useMirrors: false, count: 1,
@@ -350,22 +351,14 @@ async function run() {
 
     const cell = (shot, lane) => '.sequence-block[data-drop-shot="' + shot + '"][data-candidate-index="' + lane + '"]';
     const source = cell(2, 0), target = cell(large ? 4 : 9, 1);
-    const before = await read(selector(source) + '.title');
     const clipSource = slot => selector(slot) + '.dataset.clipSource';
-    let originalIds;
-    if (paired) {
-      originalIds = await read('[' + clipSource(source) + ',' + clipSource(target) + ']');
-      assert.ok(originalIds.every(Boolean) && originalIds[0] !== originalIds[1], '拖前两格必须能区分素材');
-    }
+    const originalIds = await read('[' + clipSource(source) + ',' + clipSource(target) + ']');
+    assert.ok(originalIds.every(Boolean) && originalIds[0] !== originalIds[1], '拖前两格必须能区分素材');
     const from = await point(source), to = await point(target);
     await sample('candidateDrag', () => drag(from, to, () => waitFor('!!document.querySelector(".candidate-moving")')));
-    if (paired) {
-      await waitFor(clipSource(target) + ' === ' + JSON.stringify(originalIds[0]) + ' && '
-        + clipSource(source) + ' === ' + JSON.stringify(originalIds[1]));
-      results.candidateDrag.swapped = true;
-    } else {
-      await waitFor(selector(target) + '.title === ' + JSON.stringify(before));
-    }
+    await waitFor(clipSource(target) + ' === ' + JSON.stringify(originalIds[0]) + ' && '
+      + clipSource(source) + ' === ' + JSON.stringify(originalIds[1]));
+    results.candidateDrag.swapped = true;
     const ruler = '.sequence-ruler .sequence-content';
     if (large) {
       await read(selector('#timeline-fit') + '.click()');
@@ -410,9 +403,9 @@ async function run() {
     assert.ok(peakZoom > initialZoom, '滚轮应确实放大工程时间线');
     if (large) {
       chosenProject = batchProject;
-      await clickVisible(wc,'#open-project');
+      await clickStudioCommand('file','home-open-project',s => clickVisible(wc,s));
       await waitFor('document.querySelector("#count").value === "1000" && !document.querySelector("#prepare-preview").disabled');
-      await clickVisible(wc,'#inspector-tab-montage');
+      await openExportSheet(wc);
       const started = performance.now();
       await clickVisible(wc,'#prepare-preview');
       await waitFor('document.querySelector("#preview-batch").checkVisibility() && document.querySelector("#preview-batch-summary").textContent.includes("1000")');
@@ -493,7 +486,8 @@ async function run() {
     if (!paired) {
       if (large) {
         chosenProject = project;
-        await clickVisible(wc, '#open-project');
+        await closeExportSheet(wc);
+        await clickStudioCommand('file','home-open-project',s => clickVisible(wc,s));
         await waitFor(selector(cell(shotsCount - 1, 0)) + ' !== null');
       }
       const snapControl = '#timeline-snap';

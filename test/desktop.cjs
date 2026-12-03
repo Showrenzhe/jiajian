@@ -12,7 +12,7 @@ const { app, nativeTheme } = require('electron');
 const { launchDesktop } = require('../src/desktop.cjs');
 const { inspectAsset } = require('../src/media.cjs');
 const { ffmpeg, fixtures } = require('./fixtures.cjs');
-const { clickVisible } = require('./desktop-input.cjs');
+const { clickVisible, clickStudioCommand, followSystemTheme, openExportSheet, closeExportSheet } = require('./desktop-input.cjs');
 
 app.disableHardwareAcceleration();
 app.setVersion(require('../package.json').version);
@@ -25,7 +25,9 @@ async function traceDockedNavigation() {
   const area = document.querySelector('.work-area');
   const width = () => area.getBoundingClientRect().width;
   const docked = width();
-  const full = area.parentElement.getBoundingClientRect().width;
+  const frameStyle = getComputedStyle(area.parentElement);
+  const gap = parseFloat(frameStyle.columnGap) || 0;
+  const full = area.parentElement.clientWidth - parseFloat(frameStyle.paddingLeft) - parseFloat(frameStyle.paddingRight) - (area.parentElement.dataset.mode==='home' ? 0 : gap);
   async function until(reached) {
     const deadline = performance.now() + 5000;
     const widths = [width()];
@@ -35,15 +37,15 @@ async function traceDockedNavigation() {
       const areaRect = area.getBoundingClientRect();
       if (areaRect.width > docked + 1 && areaRect.width < full - 1) {
         const sideRect = navigation.getBoundingClientRect();
-        if (sideRect.width === 0 || Math.abs(sideRect.right - areaRect.left) > 1) {
-          throw new Error('移动中侧栏应保持可见，其右缘应与主区的左缘相接');
+        if (sideRect.width === 0 || Math.abs(sideRect.right + (parseFloat(frameStyle.columnGap)||0) - areaRect.left) > 1) {
+          throw new Error('移动中侧栏应保持可见，其右缘应与主区左缘保持布局指定间隔');
         }
       }
       widths.push(areaRect.width);
     }
     return widths;
   }
-  const current = navigation.querySelector('[aria-current="page"]') ?? navigation.querySelector('#tab-home');
+  const current = [...navigation.querySelectorAll('[aria-current="page"],button:enabled')].find(button=>button.checkVisibility());
   current.focus();
   current.dispatchEvent(new KeyboardEvent('keydown', { bubbles: true, ctrlKey: true, code: 'Backslash' }));
   current.focus();
@@ -90,12 +92,13 @@ async function traceFloatingNavigation(mode) {
   const openRight = parseFloat(getComputedStyle(navigation).left) + navigation.getBoundingClientRect().width;
   const fullyOpen = x => x !== null && Math.abs(x - openRight) < 0.02;
   const opening = await until(fullyOpen);
-  const current = navigation.querySelector('#tab-home');
+  const current = [...navigation.querySelectorAll('button:enabled')].find(button=>button.checkVisibility());
   const focused = document.activeElement === current && !navigation.inert;
   const escape = () => document.activeElement.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
   escape();
   current.focus();
-  const focusReturned = navigation.inert && document.activeElement === toggle && toggle.getAttribute('aria-expanded') === 'false';
+  const anchor=mode==='montage' ? document.querySelector('#studio-menubar [data-menu="view"]') : toggle;
+  const focusReturned = navigation.inert && document.activeElement === anchor && toggle.getAttribute('aria-expanded') === 'false';
   const closing = await until(x => x === null);
   toggle.click();
   await until(fullyOpen);
@@ -129,8 +132,8 @@ async function checkNavigation(contents, mode) {
       assert.ok(trace.reversed.every(x => x !== null && x >= trace.before - 1), mode + ' 反向时应保持可见并直接展开');
       assert.ok(trace.focused && trace.focusReturned, mode + ' 浮层应聚焦工作台入口，Esc 应立即把焦点和操作权还给开关');
       const { x, y } = await evaluate(`(() => {
-        const {x, y, width, height} = document.querySelector('#title-tab').getBoundingClientRect();
-        return { x: x + width / 2, y: y + height / 2 };
+        const {x, y, width, height} = document.querySelector('.titlebar').getBoundingClientRect();
+        return { x: x + width * .62, y: y + height / 2 };
       })()`);
       for (const type of ['mousePressed', 'mouseReleased']) {
         await debuggerClient.sendCommand('Input.dispatchMouseEvent', { type, x, y, button: 'left', clickCount: 1 });
@@ -143,13 +146,14 @@ async function checkNavigation(contents, mode) {
           const toggle = document.querySelector('#nav-toggle');
           const nav = document.querySelector('#workspace-navigation');
           toggle.click();
-          const current = nav.querySelector('#tab-home');
+          const current = [...nav.querySelectorAll('button:enabled')].find(button=>button.checkVisibility());
           const open = nav.checkVisibility() && !nav.inert && document.activeElement === current
             && Math.abs(nav.getBoundingClientRect().right - ${trace.openRight}) < 0.02;
-          const noFalseSelection = !nav.querySelector('[aria-current="page"]');
+          const currentPages=[...nav.querySelectorAll('[aria-current="page"]')];
+          const noFalseSelection=currentPages.length<=1 && currentPages.every(link=>link.id===(mode==='script' ? 'tab-script' : 'home-montage'));
           const emulated = matchMedia('(prefers-reduced-motion: ${motion}) and (forced-colors: ${colors})').matches;
           toggle.click();
-          return {emulated, open, noFalseSelection, closed: !nav.checkVisibility() && nav.inert && document.activeElement === toggle};
+          return {emulated, open, noFalseSelection, closed: !nav.checkVisibility() && nav.inert && document.activeElement === (mode==='montage' ? document.querySelector('#studio-menubar [data-menu="view"]') : toggle)};
         })()`);
         assert.ok(states.emulated && states.open && states.closed, mode + ' 使用减少动态效果或高对比时应即时开合并保持焦点可用');
         assert.ok(states.noFalseSelection, mode + ' 侧栏应只标记与当前页对应的入口');
@@ -192,6 +196,8 @@ async function checkNavigation(contents, mode) {
 async function runDraftPhase(phase, root, video, narration) {
   const creating = phase === 'draft-create';
   const profile = path.join(root, 'draft-profile');
+  mkdirSync(profile,{recursive:true});
+  app.setPath('sessionData',profile);
   const selections = creating ? [
     { title: '选择分镜素材', file: video },
     { title: '选择口播音频', file: narration },
@@ -216,8 +222,11 @@ async function runDraftPhase(phase, root, video, narration) {
       if (await evaluate(expression)) return;
       await delay(50);
     }
-    const notice = await evaluate('document.querySelector("#notice").textContent');
-    throw new Error(`${message}: ${notice}`);
+    const state=await evaluate(`({notice:document.querySelector('#notice').textContent,mode,
+      stored:localStorage.getItem('jiajian.sidebar.collapsed'),navigation:document.querySelector('.app-frame').dataset.navigation,
+      expanded:document.querySelector('#nav-toggle').ariaExpanded,frame:document.querySelector('.app-frame').getBoundingClientRect().toJSON(),
+      area:document.querySelector('.work-area').getBoundingClientRect().toJSON(),columns:getComputedStyle(document.querySelector('.app-frame')).gridTemplateColumns})`);
+    throw new Error(message+' '+JSON.stringify(state));
   }
   const openNarration = () => evaluate(`(() => {
     document.querySelector('#inspector-tab-narration').click();
@@ -225,8 +234,7 @@ async function runDraftPhase(phase, root, video, narration) {
   })()`);
   const narrationRestored = `document.querySelector('#narration-name').textContent.includes(${JSON.stringify(path.basename(narration))})`;
   if (creating) {
-    await click('#nav-toggle');
-    await click('#home-create');
+    await clickVisible(win.webContents,'#home-create');
     await waitFor('!document.querySelector("#editor-workspace").hidden && !document.querySelector("#import-materials").disabled', '首页新建应直接进入可编辑的空草稿');
     await click('#empty-import-visual');
     await waitFor('document.querySelectorAll("#shots .asset").length === 1', '应导入原始视频');
@@ -235,16 +243,21 @@ async function runDraftPhase(phase, root, video, narration) {
     await click('#pick-narration');
     await waitFor(narrationRestored, '应添加本地口播');
     assert.deepEqual(selections, []);
+    const realClick=selector=>clickVisible(win.webContents,selector);
+    await clickStudioCommand('file','title-home',realClick);
+    await waitFor('document.querySelector("#draft-list .draft-open")?.checkVisibility()','首页列出已自动保存的草稿');
+    win.webContents.sendInputEvent({type:'keyDown',keyCode:'\\',modifiers:['control']});
+    win.webContents.sendInputEvent({type:'keyUp',keyCode:'\\',modifiers:['control']});
+    await waitFor('document.querySelector("#workspace-navigation").inert && localStorage.getItem("jiajian.sidebar.collapsed")==="true"','在首页收起侧栏并保存偏好');
+    await realClick('#draft-list .draft-open');
+    await waitFor('mode==="montage" && !operation && shots[0]?.length===1','从整宽草稿网格返回编辑器');
     await evaluate(`for (const [selector, value] of [['#shots .start', '0.35'], ['#shots .end', '1.20']]) {
       const input = document.querySelector(selector);
       input.value = value;
       input.dispatchEvent(new Event('input', { bubbles: true }));
     }`);
   } else {
-    assert.ok(await evaluate(`document.querySelector('#nav-toggle').getAttribute('aria-expanded') === 'false'
-      && document.querySelector('#workspace-navigation').inert
-      && document.querySelector('.work-area').clientWidth === document.querySelector('.app-frame').clientWidth`),
-    '进程重启时应直接恢复收起的侧栏和整宽主区');
+    await waitFor('document.querySelector("#workspace-navigation").inert && localStorage.getItem("jiajian.sidebar.collapsed")==="true" && document.querySelector("#nav-toggle").ariaExpanded==="false" && (()=>{const frame=document.querySelector(".app-frame"),area=document.querySelector(".work-area"),style=getComputedStyle(frame),content=frame.clientWidth-parseFloat(style.paddingLeft)-parseFloat(style.paddingRight);return Math.abs(area.clientWidth-content)<2;})()','重启首页应还原收起侧栏和整宽草稿网格');
     const draftDirectory = path.join(profile, 'drafts');
     const [draftFile, ...duplicates] = (await fs.readdir(draftDirectory)).filter((name) => name.endsWith('.sdworkbench'));
     assert.ok(draftFile && duplicates.length === 0, '应只写入一个自动草稿快照');
@@ -403,11 +416,13 @@ async function run() {
   assert.equal(await runInWindow('typeof window.workbench.pick'), 'function');
   const navigate = selector => clickVisible(win.webContents, selector);
   async function goHome() {
-    await navigate('#title-home');
+    if (await runInWindow('mode==="montage"')) await clickStudioCommand('file','title-home',navigate);
+    else await navigate('#title-home');
     await waitFor('!document.querySelector("#home").hidden', '首页应可见');
   }
   async function checkButtonIcons(selector) {
     const broken = await runInWindow(`[...document.querySelectorAll(${JSON.stringify(selector)})].filter(button => {
+      if (!button.checkVisibility()) return false;
       const icon = button.querySelector('svg use');
       const symbol = icon && document.getElementById(icon.getAttribute('href').slice(1));
       const bounds = icon?.getBBox();
@@ -423,12 +438,14 @@ async function run() {
   assert.deepEqual(await runInWindow('[...document.querySelectorAll("#home-local-tools .home-entry-card")].map(b => b.textContent.trim())'),
     ['视频混剪', '工程管理', '场景 AI 分割', '脚本创作']);
   assert.deepEqual(await runInWindow('[...document.querySelectorAll("#workspace-navigation [data-workflow]")].map(b => b.dataset.workflow)'), workflowIds);
-  assert.ok(await runInWindow(`!document.querySelector('#workspace-navigation details, #workspace-navigation summary') &&
+  await navigate('#workspace-navigation .studio-more summary');
+  assert.ok(await runInWindow('document.querySelector(".studio-more").open'));
+  assert.ok(await runInWindow(`
     [...document.querySelectorAll('#workspace-navigation [data-workflow]')].every(b => b.checkVisibility()) &&
     [...document.querySelectorAll('#home-local-tools button')].every(b =>
       [...document.querySelectorAll('#workspace-navigation button, #home button')].filter(other =>
         other.checkVisibility() && other.textContent.trim() === b.textContent.trim()).length === 1)`),
-  '侧栏应直接展示全部业务入口，首页本地创作各出现一次');
+  '展开更多工作区后可访问全部业务入口，首页本地创作各出现一次');
   const homeSize = win.getSize();
   for (const [width, height] of [[850, 600], homeSize]) {
     win.setSize(width, height);
@@ -437,14 +454,15 @@ async function run() {
       const rail = document.querySelector('#home-local-tools').getBoundingClientRect();
       const drafts = document.querySelector('.draft-content').getBoundingClientRect();
       const buttons = [...document.querySelectorAll('#home-local-tools button')];
-      return drafts.width > 0 && rail.left >= drafts.right && rail.right <= innerWidth &&
-        Math.abs(rail.top - drafts.top) <= 1 && document.documentElement.scrollWidth <= innerWidth &&
+      return drafts.width > 0 && rail.left >= 0 && rail.right <= drafts.left + 1 && drafts.right <= innerWidth + 1 &&
+        document.documentElement.scrollWidth <= innerWidth &&
         buttons.every(button => button.checkVisibility() && button.scrollWidth <= button.clientWidth + 1);
-    })()`), width + 'px 首页应在草稿右侧显示完整入口');
+    })()`), width + 'px 首页草稿左侧导航应显示完整入口');
     await navigate('#tab-audio');
-    await waitFor('document.querySelector(".app-frame").dataset.mode === "audio"', '应从右侧工具打开音频提取');
+    await waitFor('document.querySelector(".app-frame").dataset.mode === "audio"', '应从侧栏打开音频提取');
     await goHome();
   }
+  await followSystemTheme(win.webContents,navigate);
   for (const theme of ['light', 'dark']) {
     nativeTheme.themeSource = theme;
     await waitFor(`document.documentElement.dataset.theme === '${theme}' && !document.documentElement.hasAttribute('data-theme-changing')`,
@@ -464,8 +482,9 @@ async function run() {
         await client.sendCommand('Input.dispatchKeyEvent', { type, key: name, code: name, windowsVirtualKeyCode: keyCode, text });
       }
     }
-    await runInWindow('document.querySelector("#draft-rows").focus()');
-    for (const id of toolIds) {
+    await runInWindow('document.querySelector("#home-import").focus()');
+    assert.equal(await runInWindow('document.activeElement.id'),toolIds[0]);
+    for (const id of toolIds.slice(1)) {
       await key('Tab', 9);
       assert.equal(await runInWindow('document.activeElement.id'), id, 'Tab 应依次访问本地创作入口');
     }
@@ -507,8 +526,9 @@ async function run() {
   await waitFor('!document.querySelector("#editor-workspace").hidden', '新工程应进入剪辑台');
   await checkButtonIcons('#material-import, #material-folder-import, #material-audio-open');
   await waitForInspector('visual');
-  const tabHighlight = "new DOMMatrixReadOnly(getComputedStyle(document.querySelector('#inspector-tabs'), '::before').transform).e";
-  const initialHighlight = await runInWindow(tabHighlight);
+  const selectedTabColor = "getComputedStyle(document.querySelector('#inspector-tabs [aria-selected=true]')).backgroundColor";
+  const initialHighlight = await runInWindow(selectedTabColor);
+  assert.notEqual(initialHighlight, 'rgba(0, 0, 0, 0)');
   assert.equal(await runInWindow("document.querySelector('#keep-audio').getAttribute('role')"), 'switch');
   const initialKeepAudio = await runInWindow("document.querySelector('#keep-audio').checked");
   await click('label:has(> #keep-audio)');
@@ -517,12 +537,25 @@ async function run() {
   const scheme = (selector) => runInWindow(`getComputedStyle(document.querySelector(${JSON.stringify(selector)})).colorScheme`);
   assert.equal(await scheme('#editor-workspace'), await scheme('.titlebar'), '编辑器和全局工具栏应使用同一外观');
   await openInspector('narration');
-  await waitFor(`${tabHighlight} > ${initialHighlight} + 10`, '属性页的选中底色应随标签移动');
+  await waitFor(selectedTabColor+' === '+JSON.stringify(initialHighlight), '切换属性标签后保留选中底色');
+  assert.notEqual(await runInWindow("getComputedStyle(document.querySelector('#inspector-tab-visual')).backgroundColor"), initialHighlight);
   await checkNavigation(win.webContents, 'montage');
   await waitForInspector('narration');
   await openInspector('visual');
   assert.ok(await runInWindow('!document.querySelector("#timeline-tracks-panel").hidden && document.querySelector("#timeline-batch-tab").disabled'));
-  assert.ok(await runInWindow('["#open-project", "#save-project", "#prepare-preview", "#start-export"].every((id) => document.querySelector(".editor-heading").contains(document.querySelector(id)))'), '项目和导出操作应在编辑器顶部');
+  await navigate('[data-menu="file"]');
+  assert.ok(await runInWindow('["home-open-project","save-project"].every(id=>document.querySelector("#studio-command-menu [data-command="+id+"]").checkVisibility())'));
+  await navigate('[data-menu="file"]');
+  await openExportSheet(win.webContents,navigate);
+  assert.ok(await runInWindow('["#prepare-preview","#start-export"].every(s=>document.querySelector(s).checkVisibility())'));
+  await closeExportSheet(win.webContents,navigate);
+  async function exportAction(selector) {
+    if(await runInWindow('mode==="audio"')) return navigate(selector);
+    await openExportSheet(win.webContents,navigate);
+    await navigate(selector);
+    await waitFor('!operation && !document.querySelector("#concat-export-close").disabled','完成后可返回剪辑台');
+    await closeExportSheet(win.webContents,navigate);
+  }
   const originalSize = win.getSize();
   const originalViewport = await runInWindow('[innerWidth, innerHeight].join(",")');
   try {
@@ -539,7 +572,7 @@ async function run() {
       };
       return innerWidth <= 851 && innerHeight <= 601 && workspace.scrollWidth <= workspace.clientWidth + 1
         && tabs.scrollWidth <= tabs.clientWidth + 1 && tabItems.length === 5
-        && [document.querySelector('.editor-heading'), document.querySelector('#montage-pane .track-toolbar'), ...tabItems].every(visible);
+        && [document.querySelector('#studio-menubar'), document.querySelector('#montage-pane .track-toolbar'), ...tabItems].every(visible);
     })()`, '850×600 窗口应显示编辑器顶栏、轨道工具和全部属性标签且无横向溢出');
   } finally {
     win.setSize(...originalSize);
@@ -554,7 +587,7 @@ async function run() {
   await runInWindow('new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))');
   const defaultMaterial = await runInWindow(materialBox);
   const defaultPlayer = await runInWindow("document.querySelector('.editor-player').getBoundingClientRect().toJSON()");
-  await navigate('#panel-layout-toggle');
+  await clickStudioCommand('panels','panel-layout-toggle',navigate);
   const grip = '.panel-layout-box[data-pane="materials"] [data-edge="move"]';
   await waitFor(`document.querySelectorAll('.panel-layout-box [data-edge="move"]').length === 4
     && document.querySelector(${JSON.stringify(grip)}).checkVisibility()`, '布局编辑时四个面板都应可拖动');
@@ -573,7 +606,7 @@ async function run() {
     && Math.abs((${materialBox}).width - ${defaultPlayer.width}) < 2`;
   await waitFor(`Math.abs((${materialBox}).x - ${defaultPlayer.x + defaultPlayer.width * .01}) < 2
     && Math.abs((${materialBox}).width - ${defaultPlayer.width * .98}) < 2`, '布局调整中的素材库应缩放到播放器槽位的 98%');
-  await navigate('#panel-layout-toggle');
+  await clickStudioCommand('panels','panel-layout-toggle',navigate);
   const layoutReload = once(win.webContents, 'did-finish-load');
   win.webContents.reload();
   await layoutReload;
@@ -595,7 +628,7 @@ async function run() {
     win.setSize(...originalSize);
   }
   await waitFor(`[innerWidth, innerHeight].join(',') === ${JSON.stringify(originalViewport)}`, '应恢复默认窗口尺寸');
-  await runInWindow('document.querySelector("#panel-layout-reset").click()');
+  await clickStudioCommand('panels','panel-layout-reset',navigate);
   await waitFor(`!document.querySelector('#editor-workspace').dataset.panelLayout && Math.abs((${materialBox}).x - ${defaultMaterial.x}) < 2 && Math.abs((${materialBox}).width - ${defaultMaterial.width}) < 2`, '恢复默认布局应回到响应式网格');
 
   await runInWindow('document.querySelector("#inspector-tab-visual").focus()');
@@ -614,6 +647,7 @@ async function run() {
     assert.ok(await runInWindow(target), '方向键应切换属性页并移动键盘焦点');
   }
   await goHome();
+  if(!await runInWindow('document.querySelector(".studio-more").open')) await navigate('.studio-more summary');
   await navigate('[data-workflow=replicate]');
   await waitFor('document.querySelector("#service-title").textContent === "爆款复刻" && document.querySelector("#service-status").textContent === "待接入 API"', '待接入功能应说明真实状态');
   assert.equal(await runInWindow('document.querySelectorAll("#service-actions button").length'), 0);
@@ -816,7 +850,7 @@ async function run() {
   await waitFor(`(() => {
     const player = document.querySelector('#preview');
     return player.readyState >= 2 && player.paused && Math.abs(player.currentTime - 0.25) < 0.05
-      && document.querySelector('.preview-readout').checkVisibility() && document.querySelector('.shot-poster img')?.naturalWidth > 0;
+      && document.querySelector('#player-time').checkVisibility() && document.querySelector('.shot-poster img')?.naturalWidth > 0;
   })()`, '打开工程应暂停在第一条素材的入点，并展示文件时间与真实轨道缩略图');
   await openInspector('music');
   assert.equal(await runInWindow('document.querySelector("#music-start-shot").value'), '1');
@@ -829,7 +863,7 @@ async function run() {
   assert.match(await runInWindow('document.querySelector("#script-brief-rows").textContent'), /开头台词/);
 
   selections.push({ title: '选择导出目录', files: [output] });
-  await runInWindow('document.querySelector("#start-export").click()');
+  await exportAction('#start-export');
   await waitFor('document.querySelector("#output-status").textContent.includes("已保存 2 条") && document.querySelector("#cancel-export").hidden', '应完成两条混剪');
   assert.ok(await runInWindow('document.querySelector("#output-status").getClientRects().length > 0'), '导出结果应能在画面标签页查看');
   const videos = (await fs.readdir(output)).filter((file) => file.endsWith('.mp4'));
@@ -840,7 +874,7 @@ async function run() {
   assert.ok(Math.abs(durations[0] - 3.25) < 0.1 && Math.abs(durations[1] - 3.5) < 0.1);
   await screenshot('montage.png');
 
-  await runInWindow('document.querySelector("#prepare-preview").click()');
+  await exportAction('#prepare-preview');
   await openBatch(2);
   await runInWindow('document.querySelector("#timeline-tracks-tab").click()');
   assert.ok(await runInWindow('!document.querySelector("#timeline-tracks-panel").hidden && document.querySelector("#preview-batch").hidden && !document.querySelector("#timeline-batch-tab").disabled'), '返回轨道应保留已生成的组合');
@@ -853,7 +887,7 @@ async function run() {
   const selectedOutput = path.join(root, 'selected');
   await fs.mkdir(selectedOutput);
   selections.push({ title: '选择导出目录', files: [selectedOutput] });
-  await runInWindow('document.querySelector("#start-export").click()');
+  await exportAction('#start-export');
   await waitFor('document.querySelector("#output-status").textContent.includes("已保存 1 条") && document.querySelector("#cancel-export").hidden', '只应导出勾选的成片');
   const selectedVideos = (await fs.readdir(selectedOutput)).filter((file) => file.endsWith('.mp4'));
   assert.equal(selectedVideos.length, 1);
@@ -880,7 +914,7 @@ async function run() {
   await runInWindow('document.querySelector("#pick-subtitles").click()');
   await waitFor('document.querySelector("#subtitle-name").textContent.includes("样片字幕.srt")', '应加载 SRT 字幕');
   await navigate('#caption-presets button[title="醒目黄字"]');
-  await waitFor('document.querySelector("#caption-preview-canvas").dataset.rendered === "true" && document.querySelector("#caption-bold").checked', '实际字幕渲染预览应显示所选预设');
+  await waitFor('montageConfig().subtitleStyle.textColor === "#ffe25a" && montageConfig().subtitleStyle.bold', '成片字幕样式应采用所选预设的颜色和字重');
   await runInWindow('document.querySelector("#caption-enabled").click()');
   assert.match(await runInWindow('document.querySelector("#caption-feedback").textContent'), /关闭/);
   await runInWindow('document.querySelector("#caption-enabled").click()');
@@ -927,7 +961,7 @@ async function run() {
   assert.equal(await runInWindow('document.querySelector("#narration-review-caption").value'), '保留的整段台词');
   assert.match(await runInWindow('document.querySelector("#narration-review-note").textContent'), /SRT 优先/);
   await runInWindow('document.querySelector("#narration-review-close").click()');
-  await runInWindow('document.querySelector("#prepare-preview").click()');
+  await exportAction('#prepare-preview');
   await openBatch(2);
   await runInWindow('document.querySelector(".preview-composition").click()');
   await waitFor('document.querySelector("#preview-name").textContent === "混剪预览 1" && document.querySelector("#preview").readyState >= 2', '口播优先成片应可预览');
@@ -949,7 +983,7 @@ async function run() {
   await waitFor('document.querySelectorAll("#whole-track-list .whole-track-row").length === 2 && document.querySelector("#notice").textContent.includes("破损字幕.srt")', '批量导入应保留两个有效文件并提示失败文件');
   await openInspector('montage');
   await runInWindow('(() => { const count = document.querySelector("#count"); count.value = "6"; count.dispatchEvent(new Event("input")); })()');
-  await runInWindow('document.querySelector("#prepare-preview").click()');
+  await exportAction('#prepare-preview');
   await openBatch(6);
   const batchCaptions = await runInWindow('[...document.querySelectorAll(".batch-subtitles")].map((element) => element.textContent)');
   for (const caption of ['样片字幕.srt', '第二轨字幕.srt', '第三轨字幕.srt']) {
@@ -979,7 +1013,7 @@ async function run() {
   await runInWindow('document.querySelector(".review-segment-narration").click()');
   assert.equal(await runInWindow('document.querySelector("#narration-review-caption").value'), '第一镜台词');
   await runInWindow('document.querySelector("#narration-review-close").click()');
-  await runInWindow('document.querySelector("#prepare-preview").click()');
+  await exportAction('#prepare-preview');
   assert.equal(await runInWindow('document.querySelector("#count").valueAsNumber'), 4);
   await openBatch(4);
   const variants = await runInWindow('previewBatch.entries.map(entry=>[entry.clips[0].name,entry.music])');
@@ -1001,7 +1035,7 @@ async function run() {
   await waitFor('document.querySelectorAll("#audio-list .asset").length === 1', '音频提取应略过无音轨视频');
   assert.match(await runInWindow('document.querySelector("#notice").textContent'), /没有可提取的音轨/);
   selections.push({ title: '选择导出目录', files: [output] });
-  await runInWindow('document.querySelector("#start-export").click()');
+  await exportAction('#start-export');
   await waitFor('document.querySelector("#output-status").textContent.includes("已保存 1 条") && document.querySelector("#cancel-export").hidden', '应完成音频提取');
   const audios = (await fs.readdir(output)).filter((file) => file.endsWith('.mp3'));
   assert.equal(audios.length, 1);
@@ -1068,10 +1102,12 @@ async function run() {
   await waitFor('document.querySelectorAll("#shots .shot").length === 1 && document.querySelectorAll("#shots .asset").length === 2', '拖到现有分镜应加入候选');
   await dragMaterial(files.still, '#shots .shot');
   await waitFor('document.querySelectorAll("#shots .asset").length === 3', '再次拖入同一分镜应新增一个候选片段');
-  await click(`${material(files.blue)} ~ .material-quick-add`);
-  await waitFor('document.querySelector("#material-add-dialog").open && document.querySelector("#material-add-target").options.length === 2', '快捷添加应允许选择新建或已有分镜');
-  await runInWindow('document.querySelector("#material-add-target").value = "0"; document.querySelector("#material-add-confirm").click();');
-  await waitFor('!document.querySelector("#material-add-dialog").open && document.querySelectorAll("#shots .shot").length === 1 && document.querySelectorAll("#shots .asset").length === 4', '快捷添加应把视频放到指定分镜');
+  await navigate(`${material(files.blue)} ~ .material-quick-add`);
+  await waitFor('!document.querySelector("#material-add-dialog").open && document.querySelectorAll("#shots .shot").length === 1 && document.querySelectorAll("#shots .asset").length === 4', '快捷添加应直接加入当前选中分镜');
+  await clickVisible(win.webContents, material(files.blue), 'right');
+  await navigate('#material-context-target');
+  await waitFor('document.querySelector("#material-add-dialog").open && document.querySelector("#material-add-target").options.length === 2', '素材右键应允许选择新建或已有分镜');
+  await navigate('#material-add-cancel');
   await screenshot('material-folder.png');
   assert.equal(await runInWindow('document.querySelector("#material-selection-actions").hidden'), true);
   async function selectNestedBatch() {
@@ -1085,7 +1121,7 @@ async function run() {
     const bounds = [...document.querySelectorAll(${JSON.stringify(tiles)})].map((tile) => tile.getBoundingClientRect());
     const start = { x: Math.floor(Math.min(...bounds.map((box) => box.left))) - 4, y: Math.ceil(Math.min(...bounds.map((box) => box.top))) + 2 };
     const end = { x: Math.floor(Math.max(...bounds.map((box) => box.right))) - 2, y: Math.floor(Math.max(...bounds.map((box) => box.bottom))) - 2 };
-    return { start, end, startsOnBlank: document.elementFromPoint(start.x, start.y)?.matches('.editor-materials') };
+    return { start, end, startsOnBlank: document.elementFromPoint(start.x, start.y)?.matches('.editor-materials, .studio-library-content, #material-list') };
   })()`);
   assert.equal(marquee.startsOnBlank, true, '框选应从素材库空白处开始');
   win.webContents.sendInputEvent({ type: 'mouseDown', button: 'left', clickCount: 1, ...marquee.start });
@@ -1228,7 +1264,7 @@ async function run() {
   await waitFor(`(() => {const view=document.querySelector('#timeline-clock'),last=view.querySelector('.sequence-shots .sequence-block:last-child');
     return view.scrollLeft>100 && last.getBoundingClientRect().right<=view.getBoundingClientRect().right+2;})()`,'时间线的底部滑块应能到达最后一个分镜');
   await runInWindow(`(() => {const view=document.querySelector('#timeline-view');view.value='cards';view.dispatchEvent(new Event('change'));})()`);
-  await click('#prepare-preview');
+  await exportAction('#prepare-preview');
   await openBatch(1);
   await waitFor(`(${timelineScroll}).hidden`, '切到批量预览应隐藏轨道滚动条');
   await click('#timeline-tracks-tab');
@@ -1249,8 +1285,13 @@ async function run() {
         && Math.abs(voice.left - picture.left) <= 2 && Math.abs(voice.width - picture.width) <= 2;
     });
   })()`;
-  assert.equal(await runInWindow('document.querySelector("#narration-track-lane").hidden'), true, '整段模式不应显示分段口播轨');
   await openInspector('narration');
+  await runInWindow(`(() => {
+    const mode = document.querySelector('#narration-mode');
+    mode.value = 'whole';
+    mode.dispatchEvent(new Event('change', {bubbles:true}));
+  })()`);
+  assert.equal(await runInWindow('document.querySelector("#narration-track-lane").hidden'), true, '整段模式不应显示分段口播轨');
   await runInWindow(`(() => {
     const mode = document.querySelector('#narration-mode');
     mode.value = 'segmented';

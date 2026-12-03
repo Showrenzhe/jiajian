@@ -270,6 +270,34 @@ window.mountPlayerTools = ({ panel, getClip, getTrackClock, seekTrackSource, isL
   const seekClock = find('#player-seek-time');
   const row = find('.player-control-row');
   const display = find('.player-display');
+  const ratioPicker = find('#player-ratio').parentElement;
+  const controls=document.createElement('div');
+  controls.className='monitor-navigation';
+  controls.setAttribute('role','group');
+  controls.setAttribute('aria-label','播放与逐帧定位');
+  play.before(controls);
+  const commands=[
+    ['first','首帧','M5 5v14m14-14-10 7 10 7z',()=>jump(false)],
+    ['back','上一帧','m15 5-7 7 7 7',()=>step(-1)],
+    ['forward','下一帧','m9 5 7 7-7 7',()=>step(1)],
+    ['last','末帧','M19 5v14M5 5l10 7-10 7z',()=>jump(true)],
+  ];
+  function addNavigationButton(parent,id,title,path,command) {
+    const button=document.createElement('button');
+    button.type='button';
+    button.id=id;
+    button.title=title;
+    button.setAttribute('aria-label',title);
+    if(path) button.innerHTML='<svg viewBox="0 0 24 24" aria-hidden="true"><path d="'+path+'"/></svg>';
+    else button.textContent=title;
+    button.addEventListener('click',command);
+    parent.append(button);
+  }
+  for(const [id,title,path,command] of commands) {
+    if(id==='forward') controls.append(play);
+    addNavigationButton(controls,'monitor-'+id,title,path,command);
+  }
+  addNavigationButton(find('.player-buttons'),'player-last','末帧',null,()=>jump(true));
   transport.dataset.glassSurface = 'transport';
   const fadeDelay = 1500;
   let fadeTimer, lastActivity = 0;
@@ -295,8 +323,12 @@ window.mountPlayerTools = ({ panel, getClip, getTrackClock, seekTrackSource, isL
   new ResizeObserver(([entry]) => {
     const width = entry.contentRect.width;
     if (!width) return;
+    controls.toggleAttribute('data-compact',width < 475);
     const parent = width < 350 ? menu : row;
     if (display.parentElement !== parent) parent.append(display);
+    if(width>=350 && width<590) {
+      if(ratioPicker.parentElement!==menu) menu.insertBefore(ratioPicker,float);
+    } else if(ratioPicker.parentElement!==display) display.insertBefore(ratioPicker,full);
   }).observe(transport);
   let imageTime = 0;
   let imageStart = null;
@@ -329,12 +361,12 @@ window.mountPlayerTools = ({ panel, getClip, getTrackClock, seekTrackSource, isL
     const elapsed = timeline || trackClock ? seconds : Math.max(0, seconds - (clip?.start ?? 0));
     const currentText = playbackTimecode(elapsed, rate), endText = playbackTimecode(length, rate);
     if (clock.textContent !== currentText) {
-      clock.textContent = currentText;
-      seekClock.textContent = currentText;
+      clock.firstChild.nodeValue = currentText;
+      seekClock.firstChild.nodeValue = currentText;
     }
     if (duration.textContent !== endText) {
-      duration.textContent = endText;
-      find('#player-seek-end').textContent = endText;
+      duration.firstChild.nodeValue = endText;
+      find('#player-seek-end').firstChild.nodeValue = endText;
     }
     const proxy = draft ? draft.proxy : !video.hidden && video.dataset.proxyFor && video.dataset.originalProxy!=='true' && video.currentSrc === video.getAttribute('src') && video.readyState >= 1;
     const label = proxy ? '流畅' : '原画';
@@ -386,7 +418,7 @@ window.mountPlayerTools = ({ panel, getClip, getTrackClock, seekTrackSource, isL
     video.controls = !isEditor();
     const active = draft ? draft.end > 0 : ready(clip);
     play.disabled = Boolean(cut?.busy || (!active && !idle?.end));
-    for (const button of panel.querySelectorAll('.player-buttons button')) button.disabled = !active || Boolean(cut?.busy);
+    for (const button of panel.querySelectorAll('.player-buttons button, .monitor-navigation button:not(#player-play)')) button.disabled = play.disabled;
     position.disabled = !active || Boolean(cut?.busy);
     const trackClock = !draft && getTrackClock();
     position.min = active && !draft && !trackClock ? clip.start : 0;
@@ -466,8 +498,8 @@ window.mountPlayerTools = ({ panel, getClip, getTrackClock, seekTrackSource, isL
   }
   function step(direction) {
     if (cut) return cut.seek(cut.time + direction / fps(cut));
-    const draft = getDraft();
-    if (draft) {
+    const draft = getDraft() || getIdleDraft();
+    if (draft?.end) {
       if (draft.playing) toggleDraft();
       seekDraft(draft.time + direction / fps(null));
       return;
@@ -578,14 +610,23 @@ window.mountPlayerTools = ({ panel, getClip, getTrackClock, seekTrackSource, isL
   play.addEventListener('click', togglePlay);
   find('#player-previous').addEventListener('click', () => step(-1));
   find('#player-next').addEventListener('click', () => step(1));
-  find('#player-stop').addEventListener('click', () => {
-    if (cut) return cut.seek(0);
-    const draft = getDraft();
-    if (draft) {
+  function jump(toEnd) {
+    const lastFrame=(end,rate)=>Math.max(0,Math.ceil(end*rate-1e-7)-1)/rate;
+    const draft=getDraft() || getIdleDraft();
+    if (cut) {cut.pause();return cut.seek(toEnd ? lastFrame(cut.end,fps(cut)) : 0);}
+    if (draft?.end) {
       if (draft.playing) toggleDraft();
-      seekDraft(0);
-    } else if (getClip()) { pause(); seekPosition(getTrackClock() ? 0 : getClip().start); }
-  });
+      return seekDraft(toEnd ? lastFrame(draft.end,fps(null)) : 0);
+    }
+    const clip=getClip();
+    if (!ready(clip)) return;
+    pause();
+    const track=getTrackClock();
+    const start=track ? 0 : clip.start;
+    const last=lastFrame(track?.duration ?? clip.end,fps(track && clip.autoFitSpeed ? null : clip));
+    seekPosition(toEnd ? Math.max(start,last) : start);
+  }
+  find('#player-stop').addEventListener('click',()=>jump(false));
   position.addEventListener('input', () => {
     if (scrub) {
       scrub.time = position.valueAsNumber;
@@ -630,7 +671,7 @@ window.mountPlayerTools = ({ panel, getClip, getTrackClock, seekTrackSource, isL
       || event.shiftKey || document.querySelector('dialog[open], :popover-open:not(#player-pane), .app-frame[data-navigation="floating"]')
       || !(target instanceof Element) || target.isContentEditable
       || target.closest('input, textarea, select, [role="textbox"], [role="tab"], [role="separator"]')) return;
-    const onPlayer = panel.contains(target) && (!target.closest('button, a') || target === play || target.closest('.player-buttons'));
+    const onPlayer = panel.contains(target) && (!target.closest('button, a') || target === play || target.closest('.player-buttons, .monitor-navigation'));
     const onTimeline = target.matches('#timeline-clock, #timeline-tracks-panel, #timeline-clock .sequence-block:not(.sequence-empty)');
     if (target !== document.body && !onPlayer && !onTimeline) return;
     if (key === '.' && !event.repeat) toggleFullscreen();

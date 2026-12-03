@@ -231,6 +231,7 @@ window.videoSpeedControls = (() => {
     container.replaceChildren(template.content);
     const $ = (id) => container.querySelector(`#cloud-settings-${id}`);
     const dialog = $('dialog');
+    window.mountStudioSettings?.(dialog);
     const appearance = container.querySelector('#appearance-settings');
     container.querySelector('#app-export-settings').addEventListener('click', () => openExportSettings?.());
     window.bindAppearancePicker(appearance);

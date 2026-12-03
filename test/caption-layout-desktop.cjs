@@ -11,7 +11,7 @@ const {inspectAsset} = require('../src/media.cjs');
 const {saveProject,loadProject} = require('../src/project-format.cjs');
 const {ffmpeg,postScriptName} = require('./fixtures.cjs');
 const vendorPath = require('../src/vendor-path.cjs');
-const {clickVisible} = require('./desktop-input.cjs');
+const {clickStudioCommand, clickVisible, followSystemTheme} = require('./desktop-input.cjs');
 const bundledFonts = require('../src/ui/bundled-caption-fonts.js');
 app.commandLine.appendSwitch('force-device-scale-factor','1');
 
@@ -69,6 +69,7 @@ async function run(root) {
       +'; e.dispatchEvent(new Event("input",{bubbles:true})); e.dispatchEvent(new Event("change",{bubbles:true}));})()');
   }
   const layout = () => read('captionInspector.read().layout');
+  await followSystemTheme(wc,click);
   await click('#home-open-project');
   await wait('!operation && projectName.includes("早餐旧工程")');
   if (await read('document.querySelector("#editing-tour button")?.checkVisibility()')) await click('#editing-tour button');
@@ -93,6 +94,22 @@ async function run(root) {
   const sample = await read('document.querySelector('+JSON.stringify(cue)+').textContent');
   assert.ok(sample.includes('\n') && sample.length < subtitles.cues[0].text.length);
   await wait('document.fonts.status === "loaded"');
+  const fontPixels = 'parseFloat(getComputedStyle(document.querySelector('+JSON.stringify(cue)+')).fontSize)';
+  const initialPixels = await read(fontPixels);
+  const originalSize = await read("document.querySelector('#caption-size-slider').valueAsNumber");
+  const minimum = await read(`(() => {
+    const slider = document.querySelector('#caption-size-slider');
+    slider.scrollIntoView({block:'center',behavior:'instant'});
+    const r = slider.getBoundingClientRect(), x = r.left+3, y = r.top+r.height/2;
+    return document.elementFromPoint(x,y) === slider ? {x,y} : null;
+  })()`);
+  assert.ok(minimum,'真实滑块应可点击');
+  await wc.debugger.sendCommand('Input.dispatchMouseEvent',{type:'mousePressed',...minimum,button:'left',buttons:1,clickCount:1});
+  await wait(fontPixels+' < '+initialPixels*.8);
+  assert.equal(await read('timelineState().subtitleStyle.size'),8,'松手前主播放器与时间线均应采用当前字号');
+  await wc.debugger.sendCommand('Input.dispatchMouseEvent',{type:'mouseReleased',...minimum,button:'left',buttons:0,clickCount:1});
+  await change('#caption-size-slider',originalSize);
+  await wait('Math.abs('+fontPixels+' - '+initialPixels+') < 1');
   const fontNode = await wc.debugger.sendCommand('DOM.getDocument');
   const selectedText = await wc.debugger.sendCommand('DOM.querySelector',{nodeId:fontNode.root.nodeId,selector:cue});
   await wc.debugger.sendCommand('DOM.enable');
@@ -107,7 +124,6 @@ async function run(root) {
   for (const font of bundledFonts) {
     assert.ok(menu.some(([id,label])=>id===font.id && label===font.label));
     await change('#caption-font',font.id);
-    await wait('document.querySelector("#caption-preview-canvas").dataset.rendered==="true"');
     await click('#timeline-play');
     await wait('document.querySelector('+JSON.stringify(cue)+')?.style.fontFamily.includes('+JSON.stringify(font.id)+')');
     await click('#timeline-play');
@@ -163,7 +179,7 @@ async function run(root) {
   await change('.sequence-dialog[open] input[type="number"]','8.68');
   await click('.sequence-dialog[open] .sequence-primary');
   await wait('!document.querySelector(".sequence-dialog[open]")');
-  await click('#save-project');
+  await clickStudioCommand('file','save-project',click);
   await wait('!operation && document.querySelector("#notice").textContent.includes("工程已保存")');
   const stored = (await loadProject(saved)).config;
   assert.deepEqual(stored.subtitleStyle.layout,{mode:'auto',columns:11,safeArea:true});
@@ -172,7 +188,7 @@ async function run(root) {
   assert.deepEqual(stored.timelineCaptions.cues,[{start:8680,end:8970,text:'结束',manual:true}]);
   assert.deepEqual(stored.generatedCaptions[stored.narrationId].cues,
     [{...spoken.cues[0],text:'先倒牛奶\n再烤吐司',manual:true},spoken.cues[1]]);
-  await click('#open-project');
+  await clickStudioCommand('file','home-open-project',click);
   await wait('!operation && projectName.includes("早餐排版")');
   assert.deepEqual(await layout(),stored.subtitleStyle.layout);
   assert.equal(await read('captionInspector.read().font'),bundledFonts[0].id);
@@ -181,17 +197,19 @@ async function run(root) {
   const draftFont = bundledFonts.at(-1).id;
   await change('#caption-font',draftFont);
   const draftButton = '#draft-list .draft-open[title='+JSON.stringify(await read('draftTitle()'))+']';
-  await click('#title-home');
+  await clickStudioCommand('file','title-home',click);
   await wait('document.querySelector('+JSON.stringify(draftButton)+')?.checkVisibility()');
   await click(draftButton);
   await wait('!operation && !document.querySelector("#editor-workspace").hidden && captionInspector.read().font==='+JSON.stringify(draftFont));
   await click('#timeline-play');
   await wait('document.querySelector('+JSON.stringify(cue)+')?.style.fontFamily.includes('+JSON.stringify(draftFont)+')');
   await click('#timeline-play');
-  await click('#title-home');
+  await clickStudioCommand('file','title-home',click);
   await click('#home-create');
   await wait('!projectName && !operation && captionInspector.read().layout.mode==="auto"');
-  assert.deepEqual(await layout(), {mode:'auto',columns:0,safeArea:true});
+  assert.deepEqual(await layout(), {mode:'auto',columns:11,safeArea:true});
+  assert.equal(await read('captionInspector.read().font'), draftFont);
+  require('node:fs').writeSync(1, 'caption-layout: all assertions passed\n');
   win.destroy();
 }
 

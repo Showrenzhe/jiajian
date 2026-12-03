@@ -70,21 +70,28 @@
   <script src="./bundled-caption-fonts.js" defer></script>
   <script src="./text-presets.js" defer></script>
   <script src="./caption-inspector.js" defer></script>
+  <script src="./startup-project-settings.js" defer></script>
   <script src="./layer-motion.js" defer></script>
   <script src="./creative-service.js" defer></script>
   <script src="./timeline-selection.js" defer></script>
   <script src="./timeline-packaging-state.js" defer></script>
   <script src="./material-library-view.js" defer></script>
   <script src="./editor-controls.js" defer></script>
+  <link rel="stylesheet" href="./timeline-pieces.css">
+  <script src="./timeline-pieces.js" defer></script>
   <script src="./timeline.js" defer></script>
   <script src="./editor-text.js" defer></script>
   <script src="./material-folders.js" defer></script>
   <script src="./workspace-toast.js" defer></script>
   <script src="./export-formats.js" defer></script>
   <script src="./export-settings.js" defer></script>
+  <link rel="stylesheet" href="./concat-shell.css">
+  <link rel="stylesheet" href="./concat-workflow.css">
+  <script src="./concat-workflow.js" defer></script>
   <script src="./app.js" defer></script>
+  <script src="./concat-shell.js" defer></script>
 </head>
-<body>
+<body data-studio-mode="home">
   <header class="titlebar">
     <svg class="icon-definitions" aria-hidden="true" focusable="false">
       <defs>
@@ -151,6 +158,13 @@
         <symbol id="icon-tracks" viewBox="0 0 24 24"><rect x="3" y="5" width="7" height="6" rx="1.5"/><rect x="12.5" y="5" width="8.5" height="6" rx="1.5"/><rect x="3" y="14" width="13" height="5" rx="1.5"/></symbol>
       </defs>
     </svg>
+    <nav id="studio-menubar" aria-label="应用菜单">
+      <button type="button" data-menu="file" aria-haspopup="menu" aria-expanded="false">文件</button>
+      <button type="button" data-menu="edit" aria-haspopup="menu" aria-expanded="false">编辑</button>
+      <button type="button" data-menu="view" aria-haspopup="menu" aria-expanded="false">视图</button>
+    </nav>
+    <div id="studio-command-menu" role="menu" popover="auto"></div>
+    <button id="studio-panels" type="button" aria-label="面板布局" title="面板布局" data-menu="panels" aria-haspopup="menu" aria-expanded="false"><svg class="ui-icon"><use href="#icon-grid"></use></svg></button>
     <span class="brand"><img class="brand-logo" src="./assets/jiajian-logo.png" alt="">佳剪 <small id="app-version"></small></span>
     <button type="button" id="nav-toggle" aria-controls="workspace-navigation" aria-expanded="true" aria-label="收起侧栏" title="收起侧栏（Ctrl+\）"><svg class="ui-icon" aria-hidden="true"><use href="#icon-sidebar"></use></svg></button>
     <button type="button" id="title-home" aria-label="返回首页" title="返回首页"><svg class="ui-icon" aria-hidden="true"><use href="#icon-home"></use></svg></button>
@@ -169,6 +183,7 @@
     <button type="button" id="cut-shortcuts-entry" title="自定义剪辑快捷键" aria-haspopup="dialog"><svg class="ui-icon" aria-hidden="true"><use href="#icon-keyboard"></use></svg>快捷键</button>
     <button type="button" id="editing-help-entry" title="剪辑帮助与快捷键（? 或 Ctrl+/）" aria-haspopup="dialog">帮助</button>
     <button type="button" id="app-settings" class="glass glass--pill" title="打开设置" aria-haspopup="dialog"><svg class="ui-icon" aria-hidden="true"><use href="#icon-settings"></use></svg>设置</button>
+    <button id="studio-export" type="button" title="预览与导出"><svg class="ui-icon"><use href="#icon-import"></use></svg>导出</button>
   </header>
   <div class="app-frame" data-mode="home">
     <nav id="workspace-navigation" class="tabs" aria-label="工作台导航">
@@ -487,7 +502,7 @@
     </section>
 
     <section id="materials-pane" class="panel editor-materials" aria-labelledby="materials-heading" hidden>
-      <div class="panel-heading"><h2 id="materials-heading" title="按住 Ctrl 滚动可缩放缩略图（macOS 也可用 ⌘）。拖动空白处可框选素材。">素材库</h2><span id="material-status" class="material-count muted compact" role="status"></span></div>
+      <div class="panel-heading" id="materials-heading" tabindex="-1" aria-label="素材库"><h2 class="studio-material-title" title="按住 Ctrl 滚动可缩放缩略图（macOS 也可用 ⌘）。拖动空白处可框选素材。">素材库</h2><span id="material-status" class="material-count muted compact" role="status"></span></div>
       <details id="missing-materials" hidden><summary></summary><ul></ul><button type="button" id="relink-materials">选择新目录自动匹配…</button></details>
       <div class="subproject-picker">
         <select id="subproject-select" aria-label="当前素材工程"><option value="">主工程 · 公共素材</option></select>
@@ -782,13 +797,6 @@
                     <label class="caption-field" id="caption-y-field" hidden>垂直 Y (%)<input id="caption-y" type="number" min="0" max="100" value="85"></label>
                   </div>
                 </details>
-                <details id="caption-preview-pane" open>
-                  <summary>样式预览</summary>
-                  <div id="caption-sample-stage" data-ratio="16:9"><canvas id="caption-preview-canvas" aria-label="当前画幅下的字幕位置和样式"></canvas></div>
-                  <label class="line-field">预览背景<select id="caption-preview-background"><option value="source">当前画面</option><option value="light">浅色</option><option value="dark">深色</option></select></label>
-                  <button type="button" id="caption-enlarge" class="quiet">放大预览</button>
-                  <input id="caption-preview-text" type="text" maxlength="320" aria-label="更换预览文字" placeholder="输入预览文字">
-                </details>
                 <p id="caption-feedback" class="compact muted" role="status" hidden></p>
               </div>
               <h3 class="inspector-section-title">字幕来源</h3>
@@ -857,6 +865,7 @@
                 </div>
               </section>
             </div>
+            <button type="button" class="secondary" id="save-startup-settings" title="单项修改会自动记住。点击可将当前工程的所有通用设置用于新工程。">保存为启动默认设置</button>
           </fieldset>
           <p id="audio-settings" class="muted compact" hidden>提取视频的第一条音轨，按原片顺序导出。</p>
         </section>
@@ -1156,12 +1165,6 @@
       <span><kbd>↑</kbd><kbd>↓</kbd> <span data-palette-hint="navigate"></span></span>
       <span><kbd>↵</kbd> <span data-palette-hint="execute"></span></span>
     </footer>
-  </dialog>
-  <dialog id="caption-zoom-dialog" aria-labelledby="caption-zoom-title">
-    <div class="caption-section-head"><h3 id="caption-zoom-title">字幕预览</h3><button type="button" class="quiet" id="caption-zoom-close">关闭</button></div>
-    <canvas id="caption-zoom-canvas" aria-label="点按或拖动可设置字幕中心点"></canvas>
-    <label><input type="checkbox" id="caption-guides" checked> 安全区与吸附线</label>
-    <p class="muted compact">拖动设置字幕中心。靠近中心或 10% 安全边距时自动吸附。</p>
   </dialog>
   <dialog id="speed-overflow-dialog" class="speed-overflow-dialog" aria-labelledby="speed-overflow-title" aria-describedby="speed-overflow-detail">
     <h2 id="speed-overflow-title" tabindex="-1" autofocus data-speed-text="title"></h2>

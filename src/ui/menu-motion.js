@@ -15,7 +15,8 @@ document.addEventListener('toggle', ({target, newState}) => {
 document.addEventListener('beforetoggle', event => {
   const menu = event.target, button = event.source;
   if (event.newState !== 'open' || !button || !menu.matches('[popover]:not([popover="manual"])')) return;
-  queueMicrotask(() => {
+  // A trusted mouse activation can run microtasks before the native popover has opened.
+  requestAnimationFrame(() => {
     if (!menu.matches(':popover-open')) return;
     const anchor = button.getBoundingClientRect();
     const x = Math.max(0, Math.min(menu.offsetWidth, anchor.left + anchor.width / 2 - menu.offsetLeft));

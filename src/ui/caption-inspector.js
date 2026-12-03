@@ -1,6 +1,6 @@
 'use strict';
 
-window.mountCaptionInspector = ({ api, sourceCue, player, still }) => {
+window.mountCaptionInspector = () => {
   const get = (id) => document.getElementById(id);
   const fontMenu = get('caption-font');
   for (const [script,label] of [['cjk','内置中文字体'],['latin','内置拉丁字体']]) {
@@ -49,15 +49,15 @@ window.mountCaptionInspector = ({ api, sourceCue, player, still }) => {
   ];
   const styleKeys = ['font','textColor','outlineColor','bold','italic','underline','outlineWidth','spacing'];
   const storageKey = 'jiajian.subtitle-presets.v1';
-  const panel = get('inspector-panel-subtitles'), pane = get('caption-preview-pane');
+  const panel = get('inspector-panel-subtitles');
   const grids = [get('caption-presets'), get('caption-personal-presets')];
   const alignments = [...get('caption-align').querySelectorAll('input')];
   const sizeSlider = get('caption-size-slider');
-  const canvas = get('caption-preview-canvas'), text = get('caption-preview-text'), feedback = get('caption-feedback');
-  const ctx = canvas.getContext('2d');
-  const zoom = get('caption-zoom-dialog'), largeCanvas = get('caption-zoom-canvas');
-  let drag;
-  let schedule, loading = false, lastKey = '', queuedKey = '', bitmap;
+  const previewStage = get('preview').closest('.preview-stage');
+  function previewSize(value) {
+    previewStage.style.setProperty('--draft-caption-size',String(value));
+  }
+  const feedback = get('caption-feedback');
   let previous = {...defaults}, preferredPreset, legacyImplicitMargins = false;
   let saved = [];
   try {
@@ -91,79 +91,12 @@ window.mountCaptionInspector = ({ api, sourceCue, player, still }) => {
     read();
   }
   function status(value) { feedback.textContent = value; feedback.hidden = !value; }
-  function draw() {
-    const ratio = get('ratio').value;
-    const [width,height] = ratio === '9:16' ? [720,1280] : ratio === '1:1' ? [720,720] : [1280,720];
-    if (canvas.width !== width || canvas.height !== height) { canvas.width = width; canvas.height = height; }
-    get('caption-sample-stage').dataset.ratio = ratio;
-    const background = get('caption-preview-background').value;
-    ctx.fillStyle = background==='light' ? '#f3f3f2' : '#252b32'; ctx.fillRect(0,0,width,height);
-    const source = !still.hidden && still.naturalWidth ? still : !player.hidden && player.readyState >= 2 ? player : null;
-    if (source && background==='source') {
-      const w = source.videoWidth || source.naturalWidth, h = source.videoHeight || source.naturalHeight;
-      const scale = (get('fit').value === 'fill' ? Math.max : Math.min)(width/w,height/h);
-      ctx.drawImage(source,(width-w*scale)/2,(height-h*scale)/2,w*scale,h*scale);
-    }
-    if (bitmap && get('caption-enabled').checked) ctx.drawImage(bitmap,0,0,width,height);
-    if (drag) {
-      const x = width*drag.position.x/100, y = height*drag.position.y/100;
-      ctx.strokeStyle = '#60e0e6'; ctx.lineWidth = Math.max(2,width/350);
-      ctx.beginPath(); ctx.arc(x,y,width/95,0,2*Math.PI); ctx.stroke();
-    }
-    if (zoom.open) {
-      if (largeCanvas.width !== width || largeCanvas.height !== height) { largeCanvas.width = width; largeCanvas.height = height; }
-      const large = largeCanvas.getContext('2d');
-      large.drawImage(canvas,0,0);
-      if (get('caption-guides').checked) {
-        large.save();
-        large.setLineDash([width/140,width/190]);
-        const lineWidth=Math.max(1,width/640);
-        for(const [color,weight] of [['#202020',lineWidth*2.5],['#ffffff',lineWidth]]) {
-          large.strokeStyle=color; large.lineWidth=weight;
-          large.strokeRect(.1*width,.1*height,.8*width,.8*height);
-          large.beginPath();
-          large.moveTo(width/2,0);large.lineTo(width/2,height);
-          large.moveTo(0,height/2);large.lineTo(width,height/2);
-          large.stroke();
-        }
-        large.restore();
-      }
-    }
-  }
-  function request() {
-    if (panel.hidden || !pane.open) return null;
-    const sample = sourceCue();
-    const cue = text.value.trim() ? {text:text.value.trim()} : sample || {text:'在这里预览字幕样式'};
-    return {style:{...read(), ...drag?.position}, ratio:get('ratio').value,
-      cue:{...cue, text:cue.text.slice(0,320)}};
-  }
-  async function render() {
-    const data = request();
-    if (!data) return;
-    draw();
-    if (!data.style.enabled) { status('成片字幕已关闭。'); return; }
-    const key = JSON.stringify(data);
-    if (lastKey === key || loading) return;
-    loading = true;
-    try {
-      const bytes = await api.previewSubtitleStyle(data);
-      const image = await createImageBitmap(new Blob([bytes],{type:'image/png'}));
-      if (key === queuedKey) {
-        bitmap?.close(); bitmap = image; lastKey = key; draw(); status('');
-        canvas.dataset.rendered = 'true';
-      } else image.close();
-    } catch (error) {
-      if (key === queuedKey) { lastKey = key; bitmap?.close(); bitmap = undefined; draw(); status('字幕预览失败，重新展开可重试。'+error.message); }
-    } finally {
-      loading = false;
-      if (queuedKey !== key) refresh();
-    }
-  }
   function refresh() {
     const style = read();
     columns.options[0].text = messages.byRatio({'9:16':14,'1:1':15,'16:9':16}[get('ratio').value]);
     get('caption-columns-field').hidden = get('caption-safe-field').hidden = style.layout.mode === 'legacy';
     sizeSlider.value = style.size;
+    previewSize(style.size);
     get('caption-x-field').hidden = get('caption-y-field').hidden = style.position !== 'custom';
     get('caption-align').disabled = get('caption-margin').disabled = style.position === 'custom';
     const matches = button => button && Object.entries(button.captionStyle).every(([key,value]) =>
@@ -179,27 +112,8 @@ window.mountCaptionInspector = ({ api, sourceCue, player, still }) => {
         button.tabIndex = button === tabStop ? 0 : -1;
       }
     }
-    clearTimeout(schedule);
-    const data = request();
-    if (!style.enabled) { clearPreview(); queuedKey = ''; draw(); status('成片字幕已关闭。'); return; }
-    if (!data) { queuedKey = ''; return; }
-    const key = JSON.stringify(data);
-    queuedKey = key;
-    if (lastKey === key) {
-      draw();
-      if (bitmap) { canvas.dataset.rendered = 'true'; status(''); }
-      return;
-    }
-    // Keep the previous image on screen until the new libass render is ready.
-    delete canvas.dataset.rendered;
-    draw();
-    schedule = setTimeout(render,140);
-  }
-  function clearPreview() {
-    bitmap?.close();
-    bitmap = undefined;
-    lastKey = '';
-    delete canvas.dataset.rendered;
+    if (!style.enabled) status('成片字幕已关闭。');
+    else if (feedback.textContent === '成片字幕已关闭。') status('');
   }
   function paleOnLightTile(hex) {
     if (!/^#[\da-f]{6}$/i.test(hex)) return false;
@@ -216,7 +130,7 @@ window.mountCaptionInspector = ({ api, sourceCue, player, still }) => {
     button.title = name;
     button.setAttribute('aria-label',name);
     button.captionStyle = style;
-    sample.textContent = 'T';
+    sample.textContent = '佳剪';
     sample.setAttribute('aria-hidden','true');
     const look = {...defaults, ...style};
     button.classList.toggle('caption-pale-ink', paleOnLightTile(look.textColor) &&
@@ -259,9 +173,6 @@ window.mountCaptionInspector = ({ api, sourceCue, player, still }) => {
       if (next !== event.target) { next.focus(); next.click(); }
     });
   }
-  for (const eventName of ['input','change']) {
-    sizeSlider.addEventListener(eventName,() => { get('caption-size').value = sizeSlider.value; });
-  }
   const savePreset = get('caption-save-preset'), saveRow = get('caption-save-row');
   function showPresetForm(open) {
     saveRow.hidden = !open;
@@ -278,53 +189,6 @@ window.mountCaptionInspector = ({ api, sourceCue, player, still }) => {
     event.preventDefault();
     event.stopPropagation();
   });
-  get('caption-enlarge').addEventListener('click',() => { zoom.showModal(); draw(); refresh(); });
-  get('caption-guides').addEventListener('change',draw);
-  get('caption-preview-background').addEventListener('change',draw);
-  get('caption-zoom-close').addEventListener('click',() => zoom.close());
-  function pointerPosition(stage,event) {
-    const rect = stage.getBoundingClientRect();
-    const coordinate = (offset,span) => {
-      const value = Math.max(0,Math.min(100,100*offset/span));
-      if (stage===largeCanvas && get('caption-guides').checked) {
-        const anchor=[10,50,90].find(at=>Math.abs(value-at)*span/100<=6);
-        if (anchor!==undefined) return anchor;
-      }
-      return Math.round(value);
-    };
-    return {position:'custom', x:coordinate(event.clientX-rect.left,rect.width), y:coordinate(event.clientY-rect.top,rect.height)};
-  }
-  function endDrag(event) {
-    if (!drag || (event?.pointerId != null && event.pointerId !== drag.id)) return;
-    const {stage,id} = drag;
-    drag = undefined;
-    if (stage.hasPointerCapture(id)) stage.releasePointerCapture(id);
-    if (event?.type === 'pointerup') {
-      set(pointerPosition(stage,event));
-      get('caption-position').dispatchEvent(new Event('input',{bubbles:true}));
-    } else refresh();
-  }
-  for (const stage of [canvas,largeCanvas]) {
-    stage.addEventListener('pointerdown',(event) => {
-      if (event.button || !event.isPrimary || drag || !get('caption-enabled').checked || get('montage-settings').disabled) return;
-      stage.setPointerCapture(event.pointerId);
-      drag = {stage,id:event.pointerId,position:pointerPosition(stage,event)};
-      refresh();
-    });
-    stage.addEventListener('pointermove',(event) => {
-      if (drag?.stage !== stage || drag.id !== event.pointerId) return;
-      drag.position = pointerPosition(stage,event);
-      refresh();
-    });
-    for (const type of ['pointerup','pointercancel','lostpointercapture']) stage.addEventListener(type,endDrag);
-  }
-  window.addEventListener('blur', () => endDrag());
-  window.addEventListener('keydown',event => {
-    if (!drag || event.isComposing || event.key !== 'Escape') return;
-    event.preventDefault();
-    event.stopPropagation();
-    endDrag();
-  },true);
   get('caption-confirm-preset').addEventListener('click',() => {
     const name = get('caption-preset-name').value.trim();
     if (!name) { status('请输入预设名称。'); return; }
@@ -340,18 +204,17 @@ window.mountCaptionInspector = ({ api, sourceCue, player, still }) => {
     showPresetForm(false);
     status('已保存「'+name+'」。');
   });
-  pane.addEventListener('toggle',() => { lastKey = ''; refresh(); });
   new MutationObserver(refresh).observe(panel,{attributes:true,attributeFilter:['hidden']});
   get('caption-margin').addEventListener('input',() => {legacyImplicitMargins = false;});
-  panel.addEventListener('input',refresh);
+  panel.addEventListener('input',event => {
+    // The range and its linked number refresh together on the next animation frame.
+    if (event.target !== sizeSlider) refresh();
+  });
   panel.addEventListener('change',refresh);
-  get('ratio').addEventListener('change',refresh); get('fit').addEventListener('change',refresh);
-  [player,still].forEach((el) => ['seeked','loadeddata','load'].forEach((event) => el.addEventListener(event,() => {
-    if (!panel.hidden && pane.open) draw();
-  })));
+  get('ratio').addEventListener('change',refresh);
   renderPresets();
   return {
-    read, refresh,
-    restore(style) { clearPreview(); preferredPreset = undefined; previous = {...defaults}; set({...defaults,...style}); text.value = ''; draw(); refresh(); },
+    read, refresh, previewSize,
+    restore(style) { status(''); preferredPreset = undefined; previous = {...defaults}; set({...defaults,...style}); refresh(); },
   };
 };

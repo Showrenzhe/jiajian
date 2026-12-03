@@ -1,5 +1,6 @@
 'use strict';
 
+
 const assert = require('node:assert/strict');
 const fs = require('node:fs/promises');
 const os = require('node:os');
@@ -8,7 +9,7 @@ const { setTimeout: delay } = require('node:timers/promises');
 const { app } = require('electron');
 const { launchDesktop } = require('../src/desktop.cjs');
 const { ffmpeg } = require('./fixtures.cjs');
-const { clickVisible } = require('./desktop-input.cjs');
+const {clickVisible, followSystemTheme, clickStudioCommand, openExportSheet, closeExportSheet} = require('./desktop-input.cjs');
 
 app.disableHardwareAcceleration();
 
@@ -67,9 +68,18 @@ async function run() {
   const wc = win.webContents;
   wc.setBackgroundThrottling(false);
   wc.debugger.attach();
+  await followSystemTheme(wc);
   const read = expr => wc.executeJavaScript(expr,true);
   const el = selector => 'document.querySelector(' + JSON.stringify(selector) + ')';
-  const click = selector => clickVisible(wc,selector);
+  const click = async selector => {
+    if (['#open-project','#save-project'].includes(selector)) {
+      await closeExportSheet(wc);
+      return clickStudioCommand('file',selector==='#open-project'?'home-open-project':'save-project',s=>clickVisible(wc,s));
+    }
+    if (selector==='#app-settings') await closeExportSheet(wc);
+    if (['#prepare-preview','#start-export'].includes(selector)) await openExportSheet(wc);
+    return clickVisible(wc,selector);
+  };
   const shot = '.sequence-video [data-drop-shot="0"][data-candidate-index="0"]';
   async function wait(expr,label) {
     for (const stop=Date.now()+12000; Date.now()<stop;) {
@@ -249,9 +259,10 @@ async function run() {
     await click('#app-settings');
     await field('#auto-speed-max',2);
     await click('#auto-speed-save');
-    await click('#cloud-settings-cancel');
+    await click('.studio-settings-close');
+    await openExportSheet(wc);
     await click('.preview-composition');
-    await wait(el('#preview-name')+'.textContent.includes("混剪预览") && '+el('#preview')+'.readyState>=2','本机范围变化后播放已确认组合');
+    await wait(el('#ce-monitor')+'.textContent==="当前组合 1" && '+el('#ce-player')+'.readyState>=2','本机范围变化后播放已确认组合');
     await click('#start-export');
     await wait(el('#output-status')+'.textContent.includes("已保存 1 条")','导出已确认组合');
     assert.equal((await fs.readdir(exports)).filter(name=>name.endsWith('.mp4')).length,1);

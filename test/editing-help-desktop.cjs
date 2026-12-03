@@ -1,5 +1,6 @@
 'use strict';
 
+
 const assert = require('node:assert/strict');
 const fs = require('node:fs/promises');
 const {mkdtempSync} = require('node:fs');
@@ -7,13 +8,15 @@ const os = require('node:os');
 const path = require('node:path');
 const {setTimeout:delay} = require('node:timers/promises');
 const {app,nativeImage} = require('electron');
+// The scenario's result decides the exit code after its last window is destroyed.
+app.on('window-all-closed', () => {});
 const {launchDesktop} = require('../src/desktop.cjs');
 const {saveProject} = require('../src/project-format.cjs');
 const {createDraftStore} = require('../src/draft-store.cjs');
 const {inspectAsset} = require('../src/media.cjs');
 const {createAppUpdates} = require('../src/app-updates.cjs');
 const {ffmpeg} = require('./fixtures.cjs');
-const {clickVisible} = require('./desktop-input.cjs');
+const {clickVisible, followSystemTheme} = require('./desktop-input.cjs');
 
 app.on('window-all-closed',()=>{});
 
@@ -68,6 +71,7 @@ async function check() {
   }});
   const wc=win.webContents;
   wc.debugger.attach();
+  await followSystemTheme(wc);
   wc.setBackgroundThrottling(false);
   const read=expr=>wc.executeJavaScript(expr,true);
   const click=selector=>clickVisible(wc,selector);
@@ -165,7 +169,12 @@ async function check() {
   try {
     win.setContentSize(1366,768);
     await click('#home-open-project');
-    await wait('document.querySelectorAll(".sequence-shots [data-reorder-shot]").length==='+names.length+' && !!document.querySelector("#editing-tour")');
+    await wait('document.querySelectorAll(".sequence-shots [data-reorder-shot]").length==='+names.length);
+    assert.equal(await read('Boolean(document.querySelector("#editing-tour"))'), false);
+    await key('?','Slash',8);
+    await wait('document.querySelector("#editing-help-dialog:modal")');
+    await click('#editing-help-dialog footer button:first-child');
+    await wait('Boolean(document.querySelector("#editing-tour"))');
     for (const title of ['导入素材','建分镜','加口播','生成预览','导出']) {
       assert.ok((await read(q('editing-tour')+'.textContent')).includes(title));
       await click('#editing-tour button:last-child');
@@ -205,7 +214,8 @@ async function check() {
     await click('#editing-tour button:first-child');
     await select('panel-layout-preset','口播优先');
     await wait(q('panel-layout-preset')+'.value==="口播优先"');
-    await click('#panel-layout-toggle');
+    await click('#studio-panels');
+    await click('#studio-command-menu [data-command="panel-layout-toggle"]');
     await wait('document.querySelector(".layout-editing-banner").checkVisibility()');
     await select('panel-layout-preset','剪辑优先');
     await verifyLargeHandles();
@@ -230,18 +240,16 @@ async function check() {
     await click('#apply-narration-recommendation');
     assert.equal(await read(q('priority')+'.value'),'voice');
     await click('#inspector-tab-subtitles');
-    await select('caption-preview-background','light');
-    await click('#caption-enlarge');
-    assert.ok(await read(q('caption-guides')+'.checked'));
-    await click('#caption-guides');
-    assert.ok(!await read(q('caption-guides')+'.checked'));
-    await click('#caption-zoom-close');
+    assert.ok(await read("!document.querySelector('#caption-preview-pane, #caption-zoom-dialog')"));
+    await select('caption-position','custom');
+    assert.ok(await read(q('caption-x')+'.checkVisibility() && '+q('caption-y')+'.checkVisibility()'));
     await click('#inspector-tab-visual');
     await click('.sequence-video [data-move-candidate]');
     await settle();
     const output=process.env.JIAJIAN_LAYOUT_SCREENSHOTS;
     if (output) await fs.mkdir(output,{recursive:true});
-    await click('#open-project');
+    await click('#studio-menubar [data-menu="file"]');
+    await click('#studio-command-menu [data-command="home-open-project"]');
     await wait(q('notice')+'.textContent.includes("已打开工程")');
     const measures=[];
     for (const [width,height] of [[1366,768],[1280,720]]) {
@@ -255,6 +263,7 @@ async function check() {
         assert.ok(panes.length===4 && panes.every(({w,h})=>w>0 && h>0),width+' × '+height+' '+scale+' '+theme);
         if (await read(q('compact-inspector-toggle')+'.checkVisibility()')) {
           if (await read(q('compact-inspector-toggle')+'.ariaExpanded==="false"')) await click('#compact-inspector-toggle');
+          await settle();
           await click('#compact-inspector-toggle');
           assert.equal(await read(q('compact-inspector-toggle')+'.ariaExpanded'),'false');
         }

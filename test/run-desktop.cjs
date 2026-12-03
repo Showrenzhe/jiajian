@@ -72,13 +72,19 @@ async function run() {
       } else if (name === 'seed-batch-desktop.cjs') {
         scenarioTemp = await fs.mkdtemp(path.join(tempDirectory, 'jiajian-seed-'));
         Object.assign(env, { JIAJIAN_BATCH_SEED_TEST_ROOT: scenarioTemp, TEMP: scenarioTemp, TMP: scenarioTemp, TMPDIR: scenarioTemp });
+      } else if (name === 'normalization-desktop.cjs') {
+        scenarioTemp = await fs.mkdtemp(path.join(tempDirectory, 'jiajian-normalization-'));
+        env.JIAJIAN_NORMALIZATION_TEST_ROOT = scenarioTemp;
       } else if (name === 'newer-project-desktop.cjs') {
         scenarioTemp = await fs.mkdtemp(path.join(tempDirectory, 'jiajian-newer-'));
         env.JIAJIAN_NEWER_TEST_ROOT = scenarioTemp;
       } else if (name === 'upgrade-backup-desktop.cjs') {
         scenarioTemp = await fs.mkdtemp(path.join(tempDirectory, 'jiajian-backup-'));
         env.JIAJIAN_BACKUP_TEST_ROOT = scenarioTemp;
-      } else if (name === 'timeline-edit-controls-desktop.cjs') {
+      } else if (name === 'concat-workflow-desktop.cjs') {
+        scenarioTemp = await fs.mkdtemp(path.join(tempDirectory, 'jiajian-concat-workflow-'));
+        env.JIAJIAN_WORKFLOW_TEST_ROOT = scenarioTemp;
+      } else if (name === 'timeline-edit-controls-desktop.cjs' || name === 'timeline-filmstrip-zoom-desktop.cjs') {
         scenarioTemp = await fs.mkdtemp(path.join(tempDirectory, 'jiajian-timeline-edits-'));
         env.JIAJIAN_TIMELINE_TEST_ROOT = scenarioTemp;
       } else if (name === 'interaction-frames-desktop.cjs') {
@@ -97,6 +103,17 @@ async function run() {
     } finally {
       await log.close();
       if (scenarioTemp) await fs.rm(scenarioTemp, { recursive: true, force: true, maxRetries: 10, retryDelay: 150 });
+    }
+    // Some nested Electron windows close before their rejection handler sets the exit code.
+    // Their parent can still exit successfully after the child printed a failed assertion.
+    if (status === 0) {
+      const logPath = path.join(root, name + '.log');
+      const output = await fs.readFile(logPath, 'utf8');
+      if (/^(?:Error:|[A-Za-z]+Error(?:\s*\[|:)|UnhandledPromiseRejection|Uncaught (?:Error|Exception))|^基准超时，检查可见窗口/m.test(output)) status = 1;
+      if (name === 'caption-layout-desktop.cjs' && !/^caption-layout: all assertions passed\r?$/m.test(output)) {
+        await fs.appendFile(logPath, '\n字幕排版专项缺少最终业务断言的完成标记。\n');
+        status = 1;
+      }
     }
     result.push({ name, status });
     console.log(status ? '失败' : '通过', name);

@@ -10,7 +10,7 @@ const { launchDesktop } = require('../src/desktop.cjs');
 const { inspectAsset } = require('../src/media.cjs');
 const { saveProject, loadProject } = require('../src/project-format.cjs');
 const { ffmpeg } = require('./fixtures.cjs');
-const { clickVisible } = require('./desktop-input.cjs');
+const { clickVisible, followSystemTheme, clickStudioCommand, openExportSheet, closeExportSheet } = require('./desktop-input.cjs');
 app.commandLine.appendSwitch('force-device-scale-factor', '1');
 
 async function run(root) {
@@ -78,6 +78,7 @@ async function run(root) {
   win.show();
   win.focus();
   const wc = win.webContents;
+  await followSystemTheme(wc);
   wc.on('console-message', ({ level, message }) => {
     if (level === 'error') console.error(message);
   });
@@ -164,10 +165,10 @@ async function run(root) {
   await key('End', 'End', 35);
   await key('Enter', 'Enter', 13);
   await wait('montageConfig().musicMix.normalizeLufs===-16');
-  await click('#save-project');
+  await clickStudioCommand('file','save-project',click);
   await wait(q('#notice') + '.textContent.includes("工程已保存")');
   assert.equal((await loadProject(saved)).config.musicMix.duckDb, 12);
-  await click('#open-project');
+  await clickStudioCommand('file','home-open-project',click);
   await wait(q('#notice') + '.textContent.includes("已打开工程")');
   assert.equal(await read('montageConfig().musicMix.duckDb'), 12);
   // Tap the real Web Audio bus before the device and retain its loop source.
@@ -211,24 +212,28 @@ async function run(root) {
   const response = await wc.session.fetch(await read(q('#preview') + '.currentSrc'));
   assert.equal(response.status, 200);
   await fs.writeFile(preview, Buffer.from(await response.arrayBuffer()));
+  await openExportSheet(wc,click);
   await click('#clear-preview-selection');
   assert.equal(await read(q('#listen-music-mix') + '.disabled'), true);
   await click('#select-all-previews');
+  await closeExportSheet(wc,click);
   const batch = await read('previewBatch.id');
   await click('#listen-music-mix');
   assert.equal(await read('previewBatch.id'), batch);
   await click(field('ducking'));
   await wait('!previewBatch');
-  await click('#open-project');
+  await clickStudioCommand('file','home-open-project',click);
   await wait(q('#notice') + '.textContent.includes("已打开工程") && !' + q('#start-export') + '.disabled');
+  await openExportSheet(wc,click);
   await click('#start-export');
   await wait(q('#output-status') + '.textContent.includes("已保存 1 条")');
+  await closeExportSheet(wc,click);
   const files = (await fs.readdir(output)).filter((file) => file.endsWith('.mp4'));
   assert.equal(files.length, 1);
   const decode = (file) => ffmpeg(['-i', file, '-map', '0:a:0', '-ar', '48000', '-ac', '2', '-f', 's16le', 'pipe:1']);
   const [generated, exported] = await Promise.all([decode(preview), decode(path.join(output, files[0]))]);
   assert.ok(generated.equals(exported), '成片试听与独立导出的解码 PCM 应一致');
-  await click('#open-project');
+  await clickStudioCommand('file','home-open-project',click);
   await wait('montageConfig().musicSpeeds?.[0]===2');
   await read(`(()=>{
     const ctx=playerTools.musicBus.output().context,make=ctx.createMediaElementSource.bind(ctx);
@@ -279,7 +284,8 @@ async function run(root) {
   assert.ok(await read('window.streamMusic.every(s=>s.paused)'), '口播独听时配乐应静音');
   await click('#timeline-play');
   await click(solo);
-  await click('#title-home');
+  if (await read("document.querySelector('.app-frame').dataset.mode === 'montage'")) await clickStudioCommand('file','title-home',click);
+    else await click('#title-home');
   await wait(
     q('#home-create') +
       '?.checkVisibility() && !' +
@@ -290,7 +296,7 @@ async function run(root) {
   );
   await click('#home-create');
   await wait(
-    'montageConfig().musicMix.mode==="smart" && montageConfig().musicMix.duckDb===9 && montageConfig().musicMix.normalizeLufs===null && !montageConfig().musicIds.length',
+    'montageConfig().musicMix.mode==="smart" && montageConfig().musicMix.duckDb===12 && montageConfig().musicMix.normalizeLufs===-16 && !montageConfig().musicIds.length',
   );
   console.log(
     '实时配乐 RMS 变化',

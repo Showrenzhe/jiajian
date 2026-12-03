@@ -35,10 +35,16 @@ jobs:
           ref: refs/tags/${{ env.RELEASE_TAG }}
           fetch-depth: 0
           persist-credentials: false
-      - name: 确认标签提交已经合入 main
+      - name: 确认标签提交已合入对应的发布分支
+        id: release_branch
+        shell: pwsh
         run: |
           git merge-base --is-ancestor HEAD refs/remotes/origin/main
-          if ($LASTEXITCODE -ne 0) { throw '正式标签必须指向已合入 main 的提交。' }
+          if ($LASTEXITCODE -eq 0) { return }
+          if ($LASTEXITCODE -ne 1) { throw '无法核对远程 main 分支。' }
+          if ($env:RELEASE_TAG -cnotmatch '-preview\.\d+$') { throw '正式标签必须指向已合入 main 的提交。' }
+          git merge-base --is-ancestor HEAD refs/remotes/origin/release/preview
+          if ($LASTEXITCODE -ne 0) { throw '预览标签必须指向已合入 main 或 release/preview 的提交。' }
       - name: 确认离线授权使用正式公钥
         id: license_key
         shell: pwsh

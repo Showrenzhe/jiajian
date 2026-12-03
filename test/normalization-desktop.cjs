@@ -1,5 +1,6 @@
 'use strict';
 
+
 const assert = require('node:assert/strict');
 const { mkdtempSync } = require('node:fs');
 const fs = require('node:fs/promises');
@@ -12,7 +13,7 @@ if (withoutToneMap) require('./without-zscale.cjs').loadWithoutZscale();
 const media = require('../src/media.cjs');
 const { launchDesktop } = require('../src/desktop.cjs');
 const { saveProject } = require('../src/project-format.cjs');
-const { clickVisible } = require('./desktop-input.cjs');
+const { clickVisible, followSystemTheme, clickStudioCommand, openExportSheet, closeExportSheet } = require('./desktop-input.cjs');
 const { ffmpeg, normalizationFixture } = require('./fixtures.cjs');
 
 app.disableHardwareAcceleration();
@@ -20,7 +21,8 @@ app.disableHardwareAcceleration();
 app.on('before-quit', event => event.preventDefault());
 
 async function check() {
-  const root=mkdtempSync(path.join(os.tmpdir(),'jiajian-normalization-'));
+  const managedRoot=process.env.JIAJIAN_NORMALIZATION_TEST_ROOT;
+  const root=managedRoot || mkdtempSync(path.join(os.tmpdir(),'jiajian-normalization-'));
   app.setPath('userData',path.join(root,'electron'));
   app.setPath('sessionData',path.join(root,'electron'));
   assert.ok((await ffmpeg(['-h','encoder=libx264'])).includes('yuv420p10le'), 'HDR 桌面回归需要支持 10 位的 libx264');
@@ -40,6 +42,7 @@ async function check() {
   const wc=win.webContents;
   wc.setBackgroundThrottling(false);
   wc.debugger.attach();
+  await followSystemTheme(wc);
   const read=expression=>wc.executeJavaScript(expression,true);
   const click=selector=>clickVisible(wc,selector);
   const query=selector=>'document.querySelector('+JSON.stringify(selector)+')';
@@ -108,7 +111,7 @@ async function check() {
     if (withoutToneMap) assert.match(await read(query('#material-hdr-notice')+'.textContent'), /将保持 HDR/);
     await capture('light-hdr-material');
     await click('#app-settings');
-    await click('#performance-settings summary');
+    await click('.studio-settings-pages [data-page=performance]');
     await wait('!'+query('#performance-options')+'.disabled','加载设置');
     assert.equal(await read(query('#performance-hdr-mode')+'.value'),'sdr');
     assert.equal(await read(query('#performance-hdr-note')+'.hidden'),supported);
@@ -119,7 +122,7 @@ async function check() {
     await capture('dark-hdr-setting',settingRect);
     await select('#performance-hdr-mode','preserve');
     await wait('!'+query('#performance-options')+'.disabled && '+query('#performance-status')+'.textContent.includes("已保存")','保存色彩设置');
-    await click('#cloud-settings-cancel');
+    await click('.studio-settings-close');
     const preserved=await proxyMedia(supported ? first.url : undefined);
     assert.equal(preserved.media.hdr,'smpte2084');
     const after=await hdrFrame();
@@ -133,10 +136,10 @@ async function check() {
     const twentyFive=await proxyMedia(thirty.url);
     assert.equal(twentyFive.media.fps,25);
     const oldId=await read(query(pq)+'.dataset.materialId');
-    await click('#save-project');
+    await clickStudioCommand('file', 'save-project', click);
     await wait(query('#project-status')+'.textContent.includes("色彩与帧率")','保存工程');
     assert.equal(JSON.parse(await fs.readFile(project,'utf8')).config.hdrMode,undefined);
-    await click('#open-project');
+    await clickStudioCommand('file', 'home-open-project', click);
     await wait(query(pq)+'?.dataset.materialId && '+query(pq)+'.dataset.materialId!=='+JSON.stringify(oldId),'重开工程并重新登记素材');
     assert.equal(await read(query('#fps')+'.value'),'25');
     await click(vfr);
@@ -144,12 +147,14 @@ async function check() {
     assert.equal(new URL(reopened.url).pathname.split('/').at(-1),new URL(twentyFive.url).pathname.split('/').at(-1));
     assert.equal(reopened.media.fps,25);
     assert.equal((await read('workbench.hdrPolicy()')).hdrMode,'preserve');
+    await openExportSheet(wc,click);
     await click('#prepare-preview');
     await wait(query('.preview-composition')+'?.checkVisibility()','生成重开工程的预览组合');
     await click('.preview-composition');
-    await wait(query('#preview-name')+'.textContent.includes("混剪预览") && '+player+'.readyState>=2','解码组合预览');
+    await wait(query('#ce-player')+'.readyState>=2 && previewBatch.current?.index===0','解码组合预览');
     await click('#start-export');
     await wait(query('#output-status')+'.textContent.includes("已保存 1 条")','导出选中的组合');
+    await closeExportSheet(wc,click);
     const outputs=(await fs.readdir(exports)).filter(name=>name.endsWith('.mp4'));
     assert.equal(outputs.length,1);
     const output=await media.inspectAsset(path.join(exports,outputs[0]),'video');
@@ -166,18 +171,18 @@ async function check() {
     const oldBytes=await fs.readFile(oldEdit), originalBytes=await fs.readFile(files[0]);
     const blockedCache=path.join(profile,'source-edits');
     await fs.writeFile(blockedCache,'fixture',{flag:'wx'});
-    await click('#open-project');
+    await clickStudioCommand('file', 'home-open-project', click);
     await wait(query('#notice')+'.textContent.includes("沿用 8 位") && !'+query('#save-project')+'.disabled','缓存不可写时应仍能重开旧工程');
     savePath=path.join(root,'保留旧倒放.jiajian');
-    await click('#save-project');
+    await clickStudioCommand('file', 'save-project', click);
     await wait(query('#project-status')+'.textContent.includes("保留旧倒放")','回退工程可另存');
     const retained=JSON.parse(await fs.readFile(savePath,'utf8'));
     assert.equal(retained.assets.find(row=>row.id===retained.config.shots[0][0].id).path,oldEdit);
     await fs.unlink(blockedCache);
-    await click('#open-project');
+    await clickStudioCommand('file', 'home-open-project', click);
     await wait(query('#notice')+'.textContent.includes("已打开工程") && !'+query('#notice')+'.textContent.includes("沿用 8 位") && !'+query('#save-project')+'.disabled','重试并重建十位剪辑');
     savePath=path.join(root,'恢复倒放.jiajian');
-    await click('#save-project');
+    await clickStudioCommand('file', 'save-project', click);
     await wait(query('#project-status')+'.textContent.includes("恢复倒放")','保存已恢复工程');
     const recovered=JSON.parse(await fs.readFile(savePath,'utf8'));
     const cutRow=recovered.config.shots[0][0];
@@ -197,11 +202,11 @@ async function check() {
     assert.equal(reverse.media.hdr,'smpte2084');
     assert.deepEqual(await hdrFrame(cutVideo),after);
     await click('#app-settings');
-    await click('#performance-settings summary');
+    await click('.studio-settings-pages [data-page=performance]');
     await wait('!'+query('#performance-options')+'.disabled','读取倒放预览的色彩设置');
     await select('#performance-hdr-mode','sdr');
     await wait('!'+query('#performance-options')+'.disabled && '+query('#performance-status')+'.textContent.includes("已保存")','切换倒放预览为 SDR');
-    await click('#cloud-settings-cancel');
+    await click('.studio-settings-close');
     const reverseSdr=await proxyMedia(supported ? reverse.url : undefined,cutVideo);
     assert.equal(reverseSdr.media.hdr,supported ? undefined : 'smpte2084');
     assert.deepEqual(await hdrFrame(cutVideo),before);
@@ -210,7 +215,10 @@ async function check() {
   } finally {
     wc.debugger.detach();
     win.destroy();
-    await fs.rm(root,{recursive:true,force:true,maxRetries:5,retryDelay:150}).catch(()=>{});
+    // The runner removes the Chromium profile after Electron releases its file locks.
+    if (!managedRoot) await fs.rm(root,{recursive:true,force:true}).catch(error=>{
+      if (!['EBUSY','EPERM','ENOTEMPTY'].includes(error.code)) throw error;
+    });
   }
 }
 

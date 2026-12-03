@@ -1,5 +1,6 @@
 'use strict';
 
+
 const assert = require('node:assert/strict');
 const { spawn } = require('node:child_process');
 const { once } = require('node:events');
@@ -13,7 +14,7 @@ const { launchDesktop } = require('../src/desktop.cjs');
 const { createDraftStore } = require('../src/draft-store.cjs');
 const { inspectAsset } = require('../src/media.cjs');
 const { saveProject } = require('../src/project-format.cjs');
-const { clickVisible } = require('./desktop-input.cjs');
+const { clickVisible, followSystemTheme, clickStudioCommand } = require('./desktop-input.cjs');
 
 app.disableHardwareAcceleration();
 app.setVersion(require('../package.json').version);
@@ -26,6 +27,7 @@ async function edit(root, phase) {
   const wc = win.webContents;
   wc.setBackgroundThrottling(false);
   wc.debugger.attach();
+  await followSystemTheme(wc);
   const read = code => wc.executeJavaScript(code, true);
   const el = selector => 'document.querySelector(' + JSON.stringify(selector) + ')';
   const click = (selector, button) => clickVisible(wc, selector, button);
@@ -101,7 +103,8 @@ async function edit(root, phase) {
     '封面应显示时长、分镜数与更新时间且不采样背景');
     await click(card(first));
     await wait(mode + ' === "montage" && !' + el('#save-project') + '.disabled', '打开目标草稿');
-    await click('#title-home');
+    if (await read("document.querySelector('.app-frame').dataset.mode === 'montage'")) await clickStudioCommand('file','title-home',click);
+    else await click('#title-home');
     await wait(mode + ' === "home" && !' + el(card(first)) + '.disabled', '返回最近草稿');
     await openMenu(first, 'home');
     await screenshot('01-浅色-网格右键');
@@ -140,7 +143,8 @@ async function edit(root, phase) {
     await wait(mode + ' === "montage" && !' + el('#save-project') + '.disabled', '删除后应能新建');
     await key('s', 'KeyS', 83, 2);
     await wait(el('#notice') + '.textContent.includes("本地草稿已保存")', '新建后应能正常保存');
-    await click('#title-home');
+    if (await read("document.querySelector('.app-frame').dataset.mode === 'montage'")) await clickStudioCommand('file','title-home',click);
+    else await click('#title-home');
     await wait(el(card('未命名草稿')) + '?.checkVisibility()', '回到首页应显示新保存的草稿');
     await click('#tab-drafts');
     await wait(mode + ' === "drafts"', '进入本地草稿页');

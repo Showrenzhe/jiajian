@@ -35,10 +35,10 @@ Get-FileHash -Algorithm SHA256 -LiteralPath '.\Jiajian-Setup-版本号-x64.exe' 
 
 ## 构建与发布
 
-1. 在发布 PR 中核对 `package.json` 的版本及 `release-notes/v版本.md` 的更新说明，填写「自检结论」和「给负责人的结论」，等 Windows 检查通过并合入 main。
-2. 在已合入 main 的发布提交上创建并推送对应标签，例如 `v0.9.0`。Actions 检查版本和提交，安装依赖，校验 FFmpeg 与许可，运行单元和更新测试，再生成并核对安装包。
+1. 正式版的发布 PR 合入 `main`。独立预览版从正式基线建立 `release/preview` 分支，后续预览 PR 合入该分支。已合入 `main` 的提交也可发布预览版。在发布 PR 中核对 `package.json` 的版本及 `release-notes/v版本.md` 的更新说明，填写「自检结论」和「给负责人的结论」，等 Windows 检查通过再合并。
+2. 在合入目标分支的发布提交上创建并推送对应标签。正式标签形如 `v0.9.0`，预览标签形如 `v0.9.1-preview.1`。Actions 核对标签与远程分支的提交关系，校验离线授权公钥，安装依赖，校验 FFmpeg 与许可，运行单元和更新测试，再生成并核对安装包。
 3. 发布作业为 Windows x64 安装包、同名 `.blockmap` 和对应通道的 YAML 清单生成 `SHA256SUMS.txt`。草稿上传这三份文件及校验清单，共四份附件。全部附件的 SHA-256 与构建目录相符、发布正文与应用更新说明一致后，草稿转为公开版本。
-4. 若上传中断，在 Actions 的「发布佳剪 Windows 版本」中选择同一标签重跑。脚本会续用草稿，发现额外附件时停止并要求核对。已公开的同版本重跑只复查发布记录。历史标签沿用该标签首次发布时的附件规则。
+4. 若上传中断，在 Actions 的「发布佳剪 Windows 版本」中选择同一标签重跑。手动重跑独立预览版时，将工作流分支设为 `release/preview`，输入原预览标签。脚本会续用草稿，发现额外附件时停止并要求核对。已公开的同版本重跑只复查发布记录。历史标签沿用该标签首次发布时的附件规则。
 
 在 Windows 上可用 Node.js 24、Visual Studio C++ 构建工具和 Windows SDK 本地复核产物。若需自定义输出目录，在构建命令末尾追加 `"-c.directories.output=目录绝对路径"`，运行校验前再将 `$env:JIAJIAN_DIST_DIR` 设为同一目录。
 

@@ -1,5 +1,6 @@
 'use strict';
 
+
 const assert = require('node:assert/strict');
 const { mkdtempSync } = require('node:fs');
 const fs = require('node:fs/promises');
@@ -9,7 +10,7 @@ const { setTimeout: delay } = require('node:timers/promises');
 const { app } = require('electron');
 const { launchDesktop } = require('../src/desktop.cjs');
 const { fixtures } = require('./fixtures.cjs');
-const { clickVisible, dragLibraryItem } = require('./desktop-input.cjs');
+const {clickVisible, dragLibraryItem, followSystemTheme} = require('./desktop-input.cjs');
 
 app.disableHardwareAcceleration();
 
@@ -50,6 +51,7 @@ async function check() {
     throw new Error(label + ' ' + JSON.stringify(state));
   }
   win.webContents.debugger.attach();
+  await followSystemTheme(win.webContents);
   const send = (method, params) => win.webContents.debugger.sendCommand('Input.' + method, params);
   const mouse = (type, x, y) => send('dispatchMouseEvent', { type, x, y, button: type === 'mouseMoved' ? 'none' : 'left',
     buttons: type === 'mouseReleased' ? 0 : 1, clickCount: type === 'mouseMoved' ? 0 : 1 });
@@ -72,11 +74,11 @@ async function check() {
     await mouse('mouseReleased', point.x, point.y);
   }
   const videoMenu = '#video-track-menu[role="menu"]:popover-open';
-  const commands = ['删除','静音片段','向左插入空分镜','向右插入空分镜'];
+  const commands = ['移除整个候选','在播放头分割','移除所选小段','静音片段','向左插入空分镜','向右插入空分镜'];
   const contextHint = '.timeline-context-hint[role=status]';
   async function rightClickTrack(point) {
     await read('window.videoRightClickCancelled=false;'
-      +'window.addEventListener("contextmenu",e=>{window.videoRightClickCancelled=e.isTrusted && e.defaultPrevented},{once:true})');
+      +'window.addEventListener("contextmenu",e=>{window.videoRightClickCancelled=e.isTrusted && e.defaultPrevented;window.videoRightClickTarget=e.target.closest(\".sequence-block,.sequence-content,.sequence-head\")?.outerHTML.slice(0,180)},{once:true})');
     for (const type of ['mousePressed','mouseReleased']) {
       await send('dispatchMouseEvent',{type,...point,button:'right',buttons:type==='mousePressed'?2:0,clickCount:1});
     }
@@ -87,9 +89,9 @@ async function check() {
     await wait('!!'+query(videoMenu),'在视频轨打开菜单');
     assert.ok(await read('document.activeElement==='+query(videoMenu)),'鼠标打开时焦点留在菜单本身');
     const items = await read('[...'+query(videoMenu)+'.querySelectorAll(\'[role="menuitem"]\')].filter(b=>b.checkVisibility()).map(b=>{const copy=b.cloneNode(true);copy.querySelectorAll("svg,kbd").forEach(el=>el.remove());return [copy.textContent.trim(),b.disabled]})');
-    assert.deepEqual(items, commands.map(label => [muted && label==='静音片段' ? '取消静音' : label, disabled.includes(label)]));
+    assert.deepEqual(items, commands.map(label => [muted && label==='静音片段' ? '取消静音' : label, disabled.includes(label) || label==='移除所选小段']));
     assert.deepEqual(await read('[...'+query(videoMenu)+'.querySelectorAll("button")].filter(b=>b.checkVisibility()).map(b=>b.querySelector("use").getAttribute("href"))'),
-      ['#icon-track-delete',muted?'#icon-track-sound':'#icon-track-mute','#icon-track-insert-left','#icon-track-insert-left']);
+      ['#icon-track-delete','#icon-scene','#icon-track-delete',muted?'#icon-track-sound':'#icon-track-mute','#icon-track-insert-left','#icon-track-insert-left']);
     await wait(`(() => {
       const r=${query(videoMenu)}.getBoundingClientRect(), x=${point.x}, y=${point.y};
       return r.left>=-1 && r.right<=innerWidth+1 && r.top>=-1 && r.bottom<=innerHeight+1
@@ -103,7 +105,8 @@ async function check() {
   async function checkSilentVideoPoint(point, hint='') {
     await rightClickTrack(point);
     assert.ok(await read('!document.querySelector("dialog[open],:popover-open")'),'轨头、行间空白和锁定视频轨应保持菜单关闭');
-    assert.equal(await read(query(contextHint)+'.textContent'),hint);
+    const actual=await read(query(contextHint)+'.textContent');
+    if(actual!==hint) throw Error('右键提示应为 '+JSON.stringify(hint)+'，实际 '+JSON.stringify(actual)+' '+JSON.stringify(await read('({target:window.videoRightClickTarget,focus:document.activeElement.outerHTML.slice(0,180),selection:[...document.querySelectorAll(".sequence-marked")].map(n=>n.textContent)})')));
   }
   async function menuActions(target, expected) {
     await rightClickTrack(await pointerPoint(target));
@@ -441,7 +444,7 @@ async function check() {
     const stripLock='[data-control-key="shot-strip"] [data-track-action="locked"]';
     await actualClick(stripLock);
     await wait(query(stripLock)+'.ariaPressed==="true"','锁定分镜轨');
-    await openVideoMenu(await pointerPoint(secondLower),commands.slice(2));
+    await openVideoMenu(await pointerPoint(secondLower),commands.slice(-2));
     await pressKey('Escape',27);
     await undoKey();
     await wait(query(stripLock)+'.ariaPressed==="false"','撤销分镜轨锁定');
@@ -559,6 +562,15 @@ async function check() {
     await actualClick(cell(0,0));
     await checkSilentVideoPoint(await pointerPoint(fixedCaption),'此处无菜单，可双击进入编辑');
     assert.ok(await read(query(fixedCaption)+'.matches(".sequence-marked:focus") && '+count('.sequence-marked')+'===1'),'右击字幕将旧的视频选区移到字幕');
+    const retained=await read(`(async()=>{
+      const old=${query(fixedCaption)};
+      timeline.refresh();
+      await new Promise(done=>requestAnimationFrame(()=>requestAnimationFrame(done)));
+      const current=${query(fixedCaption)};
+      return current!==old && current.matches('.sequence-marked:focus') &&
+        document.querySelectorAll('.sequence-marked').length===1 && current.textContent==='固定时间';
+    })()`);
+    assert.ok(retained,'时间线重绘后，右击字幕仍同时持有焦点和唯一选区');
     await pressKey('c',67,2);
     await wait(query('#notice')+'.textContent.includes("已复制字幕")','Ctrl+C 的复制对象为字幕');
     await pressDelete();

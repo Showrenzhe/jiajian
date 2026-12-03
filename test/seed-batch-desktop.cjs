@@ -10,7 +10,7 @@ const {launchDesktop} = require('../src/desktop.cjs');
 const {inspectAsset} = require('../src/media.cjs');
 const {saveProject,loadProject} = require('../src/project-format.cjs');
 const {fixtures,ffmpeg} = require('./fixtures.cjs');
-const {clickVisible} = require('./desktop-input.cjs');
+const { clickVisible, followSystemTheme, clickStudioCommand, openExportSheet, closeExportSheet } = require('./desktop-input.cjs');
 app.commandLine.appendSwitch('force-device-scale-factor','1');
 
 async function run(root) {
@@ -61,6 +61,7 @@ async function run(root) {
   win.setContentSize(1366,768);
   win.show(); win.focus();
   const wc=win.webContents;
+  await followSystemTheme(wc);
   wc.setBackgroundThrottling(false);
   wc.debugger.attach();
   const read=expr=>wc.executeJavaScript(expr,true);
@@ -123,10 +124,10 @@ async function run(root) {
   assert.match(nextSeed,/^[0-9a-f]{32}$/);
   assert.notEqual(nextSeed,seed);
   const rerolled=await batch();
-  await click('#save-project');
+  await clickStudioCommand('file','save-project',click);
   await wait(q('#notice')+'.textContent.includes("工程已保存")');
   assert.equal((await loadProject(saved)).config.batchRandom.seed,nextSeed);
-  await click('#open-project');
+  await clickStudioCommand('file','home-open-project',click);
   await wait(q('#notice')+'.textContent.includes("已打开工程") && !operation');
   await click('#inspector-tab-montage');
   await generate('#batch-same-seed');
@@ -145,6 +146,7 @@ async function run(root) {
   assert.match(await read(q('#combinations')+'.textContent'),/4 种/);
   assert.match(await read(q('#batch-coverage')+'.textContent'),/接近组合上限/);
   await click('label:has(#batch-avoid-opening)');
+  await openExportSheet(wc,click);
   await click('#start-export');
   await wait('!operation && previewBatch?.batchSummary?.actual===1');
   assert.match(await read(q('#batch-generation-summary')+'.textContent'),/1 \/ 4 条/);
@@ -154,17 +156,22 @@ async function run(root) {
   await click('#start-export');
   await wait('!operation && '+q('#output-status')+'.textContent.includes("已保存 1 条")');
   assert.equal((await fs.readdir(output)).filter(file=>file.endsWith('.mp4')).length,1);
+  await closeExportSheet(wc,click);
+  if(!await read(q('.studio-library-scope')+'.open')) await click('.studio-library-scope > summary');
   await click('#subproject-batch');
   await generate('#subproject-batch-confirm');
   assert.equal(await read('previewBatch.batchSummary.subprojects[0].id'),'variant');
   await generate('#batch-new-seed');
   assert.equal(await read('previewBatch.entries[0].subproject.name'),'副本');
+  await openExportSheet(wc,click);
   await generate('#prepare-preview');
+  await closeExportSheet(wc,click);
   assert.ok(await read('!montageConfig().batchSubprojectScope && !previewBatch.scope'));
-  await click('#open-project');
+  await clickStudioCommand('file','home-open-project',click);
   await wait('!operation && '+q('#project-status')+'.textContent.includes("仅子工程有素材")');
   await click('#inspector-tab-montage');
   assert.ok(await read(q('#prepare-preview')+'.disabled'));
+  if(!await read(q('.studio-library-scope')+'.open')) await click('.studio-library-scope > summary');
   await click('#subproject-batch');
   await generate('#subproject-batch-confirm');
   const scopedEntries=await batch();
@@ -172,13 +179,13 @@ async function run(root) {
   assert.equal(new Set(scopedEntries.map(entry=>entry.music)).size,2);
   assert.equal(await read('previewBatch.selected.size'),2);
   assert.equal(await read('previewBatch.filtered.length'),2);
-  await click('#save-project');
+  await clickStudioCommand('file','save-project',click);
   await wait('!operation && '+q('#notice')+'.textContent.includes("工程已保存")');
   const scopedConfig=(await loadProject(scopedSaved)).config;
   assert.equal(scopedConfig.batchSubprojectScope,true);
   assert.deepEqual(scopedConfig.subprojects.projects.map(project=>project.participates),[true,false]);
   for (const button of ['#batch-same-seed','#batch-new-seed']) {
-    await click('#open-project');
+    await clickStudioCommand('file','home-open-project',click);
     await wait('!operation && !previewBatch && '+q('#project-status')+'.textContent.includes("保存子工程批次")');
     await click('#inspector-tab-montage');
     assert.ok(await read(q('#prepare-preview')+'.disabled && !'+q(button)+'.disabled'));
@@ -187,7 +194,7 @@ async function run(root) {
     if(button==='#batch-same-seed') assert.deepEqual(await batch(),scopedEntries);
     else assert.notEqual(await read(q('#batch-seed')+'.value'),seed);
   }
-  await click('#open-project');
+  await clickStudioCommand('file','home-open-project',click);
   await wait('!operation && '+q('#project-status')+'.textContent.includes("换批中止")');
   await click('#inspector-tab-montage');
   async function acceptSpeedChoices() {
@@ -203,10 +210,12 @@ async function run(root) {
   await wait(q('#speed-overflow-dialog')+'.open');
   await acceptSpeedChoices();
   assert.equal(await read(q('#batch-reuse-filter')+'.value'),'all');
+  await openExportSheet(wc,click);
   await click('#clear-preview-selection');
   await click('.batch-entry[data-index="1"] .batch-select');
   const snapshot=()=>read('({id:previewBatch.id,seed:montageConfig().batchRandom.seed,entries:previewBatch.entries,selected:[...previewBatch.selected]})');
   const before=await snapshot();
+  await closeExportSheet(wc,click);
   assert.deepEqual(before.selected,[1]);
   await click('#batch-new-seed');
   await wait(q('#speed-overflow-dialog')+'.open');
@@ -223,6 +232,7 @@ async function run(root) {
     await wait('!operation && '+q('#notice')+'.textContent.includes("无法检查口播")');
     assert.deepEqual(await snapshot(),before);
   } finally {await fs.rename(offline,files.music);}
+  await openExportSheet(wc,click);
   await click('#start-export');
   await wait('!operation && '+q('#output-status')+'.textContent.includes("已保存 1 条")');
   assert.equal((await fs.readdir(output)).filter(file=>file.endsWith('.mp4')).length,2);

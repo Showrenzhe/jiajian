@@ -82,8 +82,6 @@
 
   window.mountPanelLayout = (workspace, { actions = workspace.querySelector('#workbench-actions') } = {}) => {
     const frame = workspace.closest('.app-frame');
-    const toolbar = workspace.querySelector('.editor-heading');
-    const notice = workspace.querySelector('#notice');
     const controls = create('div', { className: 'panel-layout-controls' });
     const messages = window.editorMessages.layoutEdit;
     const registry = window.editorCommands;
@@ -174,12 +172,10 @@
     }
 
     function bounds() {
-      const outer = workspace.getBoundingClientRect();
       const style = getComputedStyle(workspace);
       const horizontal = Number.parseFloat(style.paddingLeft) || 0;
       const vertical = Number.parseFloat(style.paddingBottom) || 0;
-      const last = notice.hidden ? toolbar : notice;
-      const y = last.getBoundingClientRect().bottom - outer.top + workspace.scrollTop + parseFloat(getComputedStyle(last).marginBottom);
+      const y = Number.parseFloat(style.paddingTop) || 0;
       return { width: Math.max(1, workspace.clientWidth - horizontal * 2),
         height: Math.max(1, workspace.clientHeight - y - vertical),
         gutter: Number.parseFloat(style.columnGap) || 0 };
@@ -482,6 +478,7 @@
         vacancy.hidden = false;
         pane.element.dataset.lifted = '';
         pane.overlay.dataset.dragSource = '';
+        workspace.dataset.movingPane = '';
       } else {
         const { horizontal, vertical, span, side } = resizeAxes(pane, edge, event);
         drag.resize = span ? splitView.spanGesture(span, side, event) : splitView.gesture(horizontal, vertical, event);
@@ -561,6 +558,7 @@
         pane.element.style.removeProperty('scale');
         dock(pane);
         delete pane.overlay.dataset.dragSource;
+        delete workspace.dataset.movingPane;
         vacancy.hidden = true;
         if (target && commit) commitExchange(pane, target);
         animateArrival(pane, from, { foreground: true });
@@ -614,7 +612,7 @@
       editing = false;
       beforeEdit = undefined;
       save();
-      toggle.focus({ preventScroll: true });
+      document.getElementById('studio-panels').focus({ preventScroll: true });
       live.textContent = cancel ? '已取消本次布局调整。' : '已完成布局调整。';
       sync();
     }
@@ -659,7 +657,7 @@
       live.textContent = `已选择${pane.label}，按方向键与相邻面板交换。`;
       sync();
     });
-    registry.bind(resetButton.id,{when:() => onLayout() && !resetButton.disabled, run:() => {reset();toggle.focus({preventScroll:true});}});
+    registry.bind(resetButton.id,{when:() => onLayout() && !resetButton.disabled, run:() => {reset();document.getElementById('studio-panels').focus({preventScroll:true});}});
     presentEditorCommand(resetButton,resetButton.id,{visible:true});
     resetButton.addEventListener('click', () => registry.execute(resetButton.id));
     window.addEventListener('pointermove', move, { passive: false });
@@ -685,7 +683,7 @@
       stopArrivals();
       sync();
     });
-    for (const target of [workspace, toolbar, notice]) observer.observe(target);
+    observer.observe(workspace);
     sync();
     return { sync, reset };
   };

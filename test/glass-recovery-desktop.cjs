@@ -17,6 +17,7 @@ async function session(phase, profile) {
     assert.equal(await read('workbench.softwareRenderingActive'), active);
     assert.equal(await read('document.documentElement.dataset.glass'), active ? 'off' : 'full');
     await clickVisible(win.webContents, '#app-settings');
+    await clickVisible(win.webContents, '.studio-settings-pages [data-page="appearance"]');
     assert.equal(await read('document.querySelector("#glass-effect").disabled'), active);
     if (active) {
       assert.equal(await read('localStorage.getItem("jiajian.glass")'), 'lite');

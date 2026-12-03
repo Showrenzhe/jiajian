@@ -433,10 +433,14 @@ h3 { font-size: 14px; }
 .trim-fields { display: flex; gap: 6px; }
 .trim-fields label { display: grid; gap: 3px; color: var(--muted); font-size: 11px; }
 .trim-fields input { width: 69px; }
-input[type="number"], select {
+/* Give editable fields the same flat surface, including search boxes moved
+   from the workspace into a dialog. Field-specific layouts may set their size. */
+input:where(:not([type]), [type="text"], [type="search"], [type="url"], [type="password"], [type="email"], [type="tel"]),
+input[type="number"], select, textarea {
   min-width: 0;
   padding: 5px 6px;
   border: 1px solid var(--hairline);
+  border-radius: 5px;
   background: var(--well);
   color: var(--text);
 }

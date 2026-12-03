@@ -1,5 +1,6 @@
 'use strict';
 
+
 const assert = require('node:assert/strict');
 const { mkdtempSync } = require('node:fs');
 const fs = require('node:fs/promises');
@@ -10,7 +11,7 @@ const { app, nativeImage } = require('electron');
 const { launchDesktop } = require('../src/desktop.cjs');
 const { saveProject, readProject, loadProject } = require('../src/project-format.cjs');
 const { inspectAsset } = require('../src/media.cjs');
-const { clickVisible, dragLibraryItem } = require('./desktop-input.cjs');
+const {clickVisible, dragLibraryItem, followSystemTheme, clickStudioCommand, openExportSheet, closeExportSheet} = require('./desktop-input.cjs');
 const { ffmpeg, reversePhoneMovie } = require('./fixtures.cjs');
 
 app.disableHardwareAcceleration();
@@ -80,6 +81,7 @@ async function check() {
   const wc = win.webContents;
   wc.setBackgroundThrottling(false);
   wc.debugger.attach();
+  await followSystemTheme(wc);
   const read = script => wc.executeJavaScript(script,true);
   const q = selector => 'document.querySelector('+JSON.stringify(selector)+')';
   async function click(selector) {
@@ -206,7 +208,7 @@ async function check() {
   }
   async function save(name) {
     saveFile=path.join(directory,name+'.sdworkbench');
-    await click('#save-project');
+    await clickStudioCommand('file', 'save-project', click);
     await wait(q('#notice')+'.textContent.includes('+JSON.stringify('工程已保存：'+name)+')','保存 '+name);
     return (await readProject(saveFile)).config;
   }
@@ -222,10 +224,12 @@ async function check() {
   }
   async function exportAndCheck(samples,total) {
     const previous=new Set(await fs.readdir(exports));
+    await openExportSheet(wc, click);
     await click('#start-export');
     await wait(q('#output-status')+'.textContent.includes("已保存 1 条") && '+q('#cancel-export')+'.hidden','导出适配后的成片',60000);
     const file=(await fs.readdir(exports)).find(name=>name.endsWith('.mp4') && !previous.has(name));
     assert.ok(file,'应导出当前工程');
+    await closeExportSheet(wc, click);
     await verifyOutput(path.join(exports,file),samples,total);
   }
   async function screenshot(name,selector) {
@@ -332,11 +336,11 @@ async function check() {
     await click('dialog:modal [data-cut-leave="cancel"]');
     await wait('!document.querySelector(".cut-leave-dialog")','取消后关闭确认');
     assert.equal(await read(count),2,'取消切换必须保留已分割片段');
-    await click('#title-home');
+    await clickStudioCommand('file', 'title-home', click);
     await click('dialog:modal [data-cut-leave="cancel"]');
     await wait('!document.querySelector(".cut-leave-dialog")','返回首页前确认');
     assert.equal(await read(count),2,'取消返回必须保留未应用修改');
-    await click('#open-project');
+    await clickStudioCommand('file', 'home-open-project', click);
     await click('dialog:modal [data-cut-leave="discard"]');
     await wait('!'+q(monitor)+' && !'+q('#timeline-cut-editor')+'.checkVisibility() && !!'+q(mainClip(1)),'打开另一个工程应释放剪辑监看');
     await wait(q('#notice')+'.textContent.includes("已打开工程") && !'+q('#save-project')+'.disabled','工程已从磁盘重新打开');
@@ -447,7 +451,7 @@ async function check() {
       assert.ok(Math.abs(start-left)<.06 && Math.abs(finish-right)<.06,JSON.stringify(a[0].ranges));
     }
     openFile=saveFile;
-    await click('#open-project');
+    await clickStudioCommand('file', 'home-open-project', click);
     await wait(q('#notice')+'.textContent.includes("已打开工程：裁剪调序")','重开已保存工程');
     await dblclick(mainClip(0));
     assert.equal(await read(count),3,'重开后的素材编辑器恢复三段');
@@ -462,10 +466,12 @@ async function check() {
     assert.equal(await read(count),1);
     assert.ok(Math.abs(await read(end)-.75)<.02,'另一同源实例的局部时间线保持独立');
     await click(tool('cancel'));
+    await openExportSheet(wc, click);
     await click('#start-export');
     await wait(q('#output-status')+'.textContent.includes("已保存 1 条")','从重开的工程实际导出',60000);
     const files=(await fs.readdir(exports)).filter(name=>name.endsWith('.mp4'));
     assert.equal(files.length,1);
+    await closeExportSheet(wc, click);
     await verifyOutput(path.join(exports,files[0]),[[.55,0,440],[1.8,2,880],[3,1,660],[4.98,0,440]],5.25);
     await dblclick(mainClip(0));
     await click(tool('reset'));
@@ -504,12 +510,13 @@ async function check() {
     const sourceId=transformed.shots[1][0].id;
     assert.deepEqual(transformed.shots[1],[{...applied.shots[1][0],id:sourceId}],'重开后的另一个实例应保留编辑参数');
     openFile=saveFile;
-    await click('#open-project');
+    await clickStudioCommand('file', 'home-open-project', click);
     await wait(q('#notice')+'.textContent.includes("已打开工程：画面操作")','重开包含画面操作的文件');
     await dblclick(mainClip(0));
     assert.equal(await read(q(tool('reverse'))+'.getAttribute("aria-pressed")'),'true');
     assert.equal(await read(q(tool('mirror'))+'.getAttribute("aria-pressed")'),'true');
     await click(tool('cancel'));
+    await openExportSheet(wc, click);
     await click('#start-export');
     let second;
     for (const until=Date.now()+60000;Date.now()<until;) {
@@ -519,6 +526,7 @@ async function check() {
       await delay(60);
     }
     assert.ok(second,'应导出重开的倒放工程');
+    await closeExportSheet(wc, click);
     await verifyOutput(path.join(exports,second),[[.55,2,880],[2.5,1,660],[4.5,0,440],[6.48,0,440]],6.75);
     await dblclick(mainClip(0));
     await seek(3);
@@ -546,16 +554,18 @@ async function check() {
     assert.deepEqual(retimed.shots[0][0].sourceEdit.ranges,recipe,'倍速应保留倒放和裁剪配方');
     assert.equal(retimed.shots[1][0].speed ?? 1,1,'同一素材另一实例应独立');
     openFile=saveFile;
-    await click('#open-project');
+    await clickStudioCommand('file', 'home-open-project', click);
     await wait(q('#notice')+'.textContent.includes("已打开工程：倍速剪辑")','重开已保存的倍速工程');
     await dblclick(mainClip(0));
     assert.equal(await read(q(speedPicker)+'.value'),'2');
     assert.equal(await read(end),3);
     await click(tool('cancel'));
+    await openExportSheet(wc, click);
     await click('#start-export');
     await wait(q('#output-status')+'.textContent.includes("已保存 1 条") && '+q('#cancel-export')+'.hidden','导出重开的倍速工程',60000);
     const third=(await fs.readdir(exports)).find(name=>name.endsWith('.mp4') && name!==second && name!==files[0]);
     assert.ok(third,'应有倍速导出文件');
+    await closeExportSheet(wc, click);
     await verifyOutput(path.join(exports,third),[[.35,2,880],[1.5,1,660],[2.4,0,440],[3.48,0,440]],3.75);
     console.log('2×/0.5× 片段预览、撤销重做、取消、同源实例隔离及工程重开后的倍速原声导出均通过。');
     // The library references a six-second RGB source through a trimmed instance in shot 2.
@@ -563,7 +573,7 @@ async function check() {
     const empty = await loadProject(input);
     openFile = path.join(directory,'三秒分镜.sdworkbench');
     await saveProject(openFile,{...empty.config,shots:[[],empty.config.shots[1]],shotSettings:[{duration:3},{}]},empty.assets);
-    await click('#open-project');
+    await clickStudioCommand('file', 'home-open-project', click);
     const emptySlot='.sequence-video [data-drop-shot="0"].sequence-empty';
     const sourceTile='.material-tile[title="红绿蓝三段原声.mp4"]';
     await wait('!!'+q(emptySlot)+' && !!'+q(sourceTile),'打开三秒空分镜及同源素材库');
@@ -591,7 +601,7 @@ async function check() {
     const trimmed=await save('手动截取后适配');
     assert.deepEqual([trimmed.shots[0][0].speed,trimmed.shots[0][0].videoDuration],[1.5,3]);
     openFile=saveFile;
-    await click('#open-project');
+    await clickStudioCommand('file', 'home-open-project', click);
     await wait(q('#notice')+'.textContent.includes("已打开工程：手动截取后适配")','重开截取后的分镜');
     await dblclick(mainClip(0));
     await checkBounds(1.5,6);
@@ -648,7 +658,7 @@ async function check() {
     openFile=path.join(directory,'短片拖入前.sdworkbench');
     await saveProject(openFile,{...empty.config,shots:[[],[{id:'short',start:0,end:.5}]],
       shotSettings:[{duration:3},{}],segmentVoiceCuts:[[],[]],segmentNarrationIds:[[],[]]},shortAssets);
-    await click('#open-project');
+    await clickStudioCommand('file', 'home-open-project', click);
     const shortTile='.material-tile[title="短片三段原声.mp4"]';
     await wait('!!'+q(shortTile),'打开短片素材库');
     await click(view);await key('Home',36);await key('Enter',13);
@@ -661,7 +671,7 @@ async function check() {
     const slowRate=2.02/3;
     assert.ok(Math.abs(slowed.speed-slowRate)<1e-6);
     openFile=saveFile;
-    await click('#open-project');
+    await clickStudioCommand('file', 'home-open-project', click);
     await wait(q('#notice')+'.textContent.includes("已打开工程：整片自动慢放")','重开慢放工程');
     assert.equal(await read(sourceBadge),'2.02 秒');
     assert.equal(Number(await read(q(mainClip(0))+'.dataset.timelineDuration')),3);
@@ -680,7 +690,7 @@ async function check() {
     assert.equal(shortManual.speed,1);
     assert.ok(!shortManual.autoFitSpeed);
     openFile=saveFile;
-    await click('#open-project');
+    await clickStudioCommand('file', 'home-open-project', click);
     await wait(q('#notice')+'.textContent.includes("已打开工程：短片手动原速")','重开手动倍速短片');
     await dblclick(mainClip(0));
     await wait(q(speedPicker)+'.value==="1" && '+approx(end,2.02),'重新打开后保留手动原速');
@@ -690,7 +700,7 @@ async function check() {
     await saveProject(openFile,{...empty.config,shots:[[{id:'video',start:0,end:6,speed:6,autoFitSpeed:true,
       videoStart:0,videoDuration:1,videoFit:'hold'}]],shotSettings:[{duration:1}],
       segmentVoiceCuts:[[]],segmentNarrationIds:[[]]},empty.assets);
-    await click('#open-project');
+    await clickStudioCommand('file', 'home-open-project', click);
     await wait(q('#notice')+'.textContent.includes("已打开工程：高速分镜")','打开高速分镜');
     await dblclick(mainClip(0));
     await click('#player-play');
@@ -713,7 +723,7 @@ async function check() {
       useOriginal:true,useMirrors:false,musicVolume:50,musicIds:[],count:1,priority:'picture',shotSettings:[{duration:slot}],
       shots:[[{id:'phone',start:0,end:sourceEnd,autoFitSpeed:true,speed:sourceEnd/slot,
         videoStart:0,videoDuration:slot,videoFit:'hold'}]]},new Map([['phone',phone]]));
-    await click('#open-project');
+    await clickStudioCommand('file', 'home-open-project', click);
     await wait(q('#notice')+'.textContent.includes("已打开工程：竖屏倒放")','打开竖屏手机素材工程');
     await dblclick(mainClip(0));
     await click(tool('reverse'));
@@ -731,7 +741,7 @@ async function check() {
     assert.ok(Math.abs(appliedPhone.videoDuration-slot)<.001 && Math.abs(appliedPhone.speed-sourceEnd/slot)<.003,
       '倒放应保留约 1.578 倍速和 1.933 秒的分镜时窗');
     openFile=saveFile;
-    await click('#open-project');
+    await clickStudioCommand('file', 'home-open-project', click);
     await wait(q('#notice')+'.textContent.includes("已打开工程：竖屏倒放已应用")','重开倒放工程');
     assert.ok(Math.abs(Number(await read(q(mainClip(0))+'.dataset.timelineDuration'))-slot)<.001);
     await scrubColors([[.12,2],[.50,1],[.88,0]]);

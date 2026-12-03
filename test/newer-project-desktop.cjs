@@ -8,7 +8,7 @@ const os = require('node:os');
 const {setTimeout: delay} = require('node:timers/promises');
 const {app, nativeTheme} = require('electron');
 const {launchDesktop} = require('../src/desktop.cjs');
-const {clickVisible} = require('./desktop-input.cjs');
+const { clickVisible, followSystemTheme, clickStudioCommand } = require('./desktop-input.cjs');
 
 app.commandLine.appendSwitch('force-device-scale-factor', '1');
 app.setVersion(require('../package.json').version);
@@ -42,6 +42,7 @@ async function run() {
   }});
   win.setContentSize(1366, 768);
   const wc = win.webContents;
+  await followSystemTheme(wc);
   wc.setBackgroundThrottling(false);
   const read = expr => wc.executeJavaScript(expr, true);
   const click = selector => clickVisible(wc, selector);
@@ -85,7 +86,7 @@ async function run() {
     const current = await read(state);
     assert.equal(current.config.shots.length, 2);
     assert.ok(current.token);
-    await click('#open-project');
+    await clickStudioCommand('file','home-open-project',click);
     await wait('!operation && $("#notice").checkVisibility() && $("#notice").innerText === ' + message);
     assert.deepEqual(await read(state), current);
     wc.debugger.attach();

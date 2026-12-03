@@ -71,7 +71,7 @@
   background: var(--workspace-tool-fill);
   box-shadow: var(--workspace-tool-inner);
 }
-#inspector-tabs.p-segmented::before, #inspector-tabs .inspector-tab, .caption-segments input + * {
+#inspector-tabs .inspector-tab, .caption-segments input + * {
   border-radius: var(--r-pill);
 }
 .app-frame[data-mode="montage"] :is(.inspector-body, .materials-toolbar)

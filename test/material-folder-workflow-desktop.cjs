@@ -70,7 +70,7 @@ async function run() {
     await click('#material-folder-submit');
     await wait('!'+el('#material-folder-dialog')+'.open && !!'+el(folder(name)), '命名 '+name);
   }
-  async function create(name) { await click('#material-folder-import'); await nameFolder(name); }
+  async function create(name) { if (!await read("document.querySelector('.studio-library-tools').open")) await click('.studio-library-tools summary'); await click('#material-folder-import'); await nameFolder(name); }
   async function pick(files, directory = false) {
     picks.push({title:directory ? '选择素材文件夹':'选择素材文件',files});
     await click('#material-import');
@@ -109,13 +109,15 @@ async function run() {
       if (name) mirror = path.join(draftDir,name);
       return mirror && await exists(path.join(mirror,'产品','台词','机位','备用')) && !await exists(path.join(mirror,'产品','口播'));
     }, '本地草稿目录随重命名更新');
-    await click('#save-project');
+    await click('#studio-menubar [data-menu="file"]');
+    await click('#studio-command-menu [data-command="save-project"]');
     await until(() => exists(project), '保存工程');
     const stored = JSON.parse(await fs.readFile(project,'utf8')).config;
     assert.equal(stored.shots.length,1);
     assert.equal(stored.libraryFolders.find(row => row.name==='台词').assetIds.length,2);
     picks.push({title:'打开工程', files:[project]});
-    await click('#open-project');
+    await click('#studio-menubar [data-menu="file"]');
+    await click('#studio-command-menu [data-command="home-open-project"]');
     await wait(el('#material-breadcrumb')+'.hidden && !!'+el(folder('产品')), '手动工程重开');
     await enter('产品'); await enter('台词'); await enter('机位'); await enter('备用');
     await wait('!!'+el(item(still)), '重开后按需载入嵌套目录文件');

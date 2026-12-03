@@ -1,12 +1,15 @@
 'use strict';
 
+
 const assert = require('node:assert/strict');
 const fs = require('node:fs/promises');
 const path = require('node:path');
 const os = require('node:os');
 const { setTimeout: delay } = require('node:timers/promises');
 const { app } = require('electron');
-const { dragLibraryItem } = require('./desktop-input.cjs');
+// The scenario's result decides the exit code after its last window is destroyed.
+app.on('window-all-closed', () => {});
+const { dragLibraryItem, followSystemTheme, clickStudioCommand } = require('./desktop-input.cjs');
 const { launchDesktop } = require('../src/desktop.cjs');
 const { fixtures, ffmpeg } = require('./fixtures.cjs');
 
@@ -39,6 +42,7 @@ async function run() {
   const wc = win.webContents;
   wc.setBackgroundThrottling(false);
   wc.debugger.attach();
+  await followSystemTheme(wc);
   const read = code => wc.executeJavaScript(code, true).catch(error => {
     throw new Error('Renderer check failed: ' + code, { cause: error });
   });
@@ -110,6 +114,7 @@ async function run() {
     await click('#home-create');
     await wait('!' + el('#materials-pane') + '.hidden && !' + el('#material-audio-open') + '.disabled', '新建草稿应打开素材库');
     picks.push({ title: '选择待处理音频', files: [files.music, files.otherMusic] });
+    await mouseClick('.studio-library-tools summary');
     await mouseClick('#material-audio-open');
     await wait(el('#audio-tools-dialog') + '.open && ' + count('#audio-tool-source option') + '===2', '空素材库也应能选择多个音频进入处理窗口');
     const audioMode = el('#audio-tool-mode');
@@ -309,6 +314,10 @@ async function run() {
       '定位素材应直接更新现有轨道对象');
     assert.equal(await read('document.activeElement===' + el(green)), true, '定位后焦点应留在素材库');
     assert.equal(await read(cursorPosition), beforeLocate, '定位不应移动播放头');
+    assert.equal(await read('window.greenBlock.matches(".material-instance.sequence-marked")'), true,
+      '素材库试看片段应保留已有时间线选区');
+    await mouseClick(greenBlock, 'left', 1, 2);
+    await wait('window.greenBlock.matches(".material-instance:not(.sequence-marked)")', 'Ctrl 取消所选候选时仍保留素材库定位');
     await mouseClick(greenBlock, 'left', 1, 2);
     await wait('window.greenBlock.matches(".material-instance.sequence-marked")', 'Ctrl 加选轨道片段可与素材库定位同时显示');
     assert.equal(await read('getComputedStyle(' + el(green + ' .material-duration') + ').color'), 'rgb(255, 255, 255)');
@@ -376,14 +385,14 @@ async function run() {
     await mouseClick(green);
     await wait(playing + ' && ' + el('#preview-name') + '.textContent===' + JSON.stringify(path.basename(files.green)),
       '快速切换后应播放最后选中的素材');
-    await click('#save-project');
+    await clickStudioCommand('file', 'save-project', click);
     await wait(el('#notice') + '.textContent.includes("工程已保存")', '应能保存带拖入文件夹的工程');
     const savedDocument = JSON.parse(await fs.readFile(savedProject, 'utf8'));
     const saved = savedDocument.config;
     const roots = saved.libraryFolders.filter(row => row.parentId === null);
     assert.ok(roots.some(row => row.name === path.basename(nested)), '拖入的文件夹应作为独立根目录保存');
     picks.push({ title: '打开工程', files: [savedProject] });
-    await click('#open-project');
+    await clickStudioCommand('file', 'home-open-project', click);
     await wait(el('#notice') + '.textContent.includes("已打开工程") && !!' + el(child), '重开后应恢复拖入的目录');
     await wait(el(segment)+'?.textContent.includes('+JSON.stringify(path.basename(files.music))+')','重开工程后口播仍在第二镜第二轨');
     // Load an older catalog with repeated declarations for the same source,
@@ -403,7 +412,7 @@ async function run() {
     saved.trackControls={...saved.trackControls,'local-subtitles':{disabled:true}};
     await fs.writeFile(duplicateProject,JSON.stringify(savedDocument));
     picks.push({title:'打开工程',files:[duplicateProject]});
-    await click('#open-project');
+    await clickStudioCommand('file', 'home-open-project', click);
     await wait(tracks+'===6 && '+count(red)+'===3', '载入同源不同 ID、同轨重复和同名独立文件');
     const localCaptionLane='[data-control-key="local-subtitles"]';
     const captionPower=localCaptionLane+' [data-track-action="disabled"]';

@@ -47,11 +47,7 @@ function bindWheelZoom(element, onZoom) {
 
 function setupTabs(tablist, onChange) {
   const tabs = [...tablist.querySelectorAll('[role="tab"]')];
-  const segmented = tablist.classList.contains('p-segmented');
-  if (segmented) {
-    tablist.style.setProperty('--p-seg-count', tabs.length);
-    tablist.style.setProperty('--p-seg-index', Math.max(0, tabs.findIndex((tab) => tab.getAttribute('aria-selected') === 'true')));
-  }
+  if (tablist.classList.contains('p-segmented')) tablist.style.setProperty('--p-seg-count', tabs.length);
   function activate(tab, focus = false) {
     if (tab.disabled) return;
     for (const item of tabs) {
@@ -60,7 +56,6 @@ function setupTabs(tablist, onChange) {
       item.tabIndex = active ? 0 : -1;
       document.getElementById(item.getAttribute('aria-controls')).hidden = !active;
     }
-    if (segmented) tablist.style.setProperty('--p-seg-index', tabs.indexOf(tab));
     onChange?.();
     if (focus) tab.focus();
   }

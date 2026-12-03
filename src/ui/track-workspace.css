@@ -114,7 +114,7 @@
 }
 .workspace-span-handle[data-side="inspector"][aria-pressed="false"]::after,
 .workspace-span-handle[data-side="materials"][aria-pressed="true"]::after { rotate: 225deg; }
-#editor-workspace:has([data-drag-source]) .workspace-span-handle { visibility: hidden; }
+#editor-workspace[data-moving-pane] .workspace-span-handle { visibility: hidden; }
 .workspace-dock-guide {
   display: none;
   grid-row: 5;
@@ -810,7 +810,7 @@
   font-size: 11px;
 }
 .app-frame[data-mode="montage"] #timeline-view-actions button:hover:enabled { border-color: var(--selected-edge); background: var(--selected-surface); color: var(--text); }
-.app-frame[data-mode="montage"] #montage-pane:has(#timeline-tracks-panel[hidden]) #timeline-view-actions button { display: none; }
+.app-frame[data-mode="montage"] #montage-pane[data-tracks-hidden] #timeline-view-actions button { display: none; }
 .app-frame[data-mode="montage"] #shot-summary { white-space: nowrap; font-size: 11px; }
 .app-frame[data-mode="montage"] :is(#timeline-tracks-panel, #preview-batch) { flex: 1; min-width: 0; min-height: 0; overflow: auto; }
 .app-frame[data-mode="montage"] #timeline-tracks-panel { container-type: inline-size; }
@@ -844,7 +844,7 @@
   min-width: 0;
   max-width: 100%;
 }
-.app-frame[data-mode="montage"] #montage-pane:has(#shots-empty:not([hidden]))
+.app-frame[data-mode="montage"] #montage-pane:not([data-has-shots])
   :is(.track-tools-slice, #track-delete, #track-clean, .track-tools-view) { display: none; }
 @media (max-height: 700px) {
   .app-frame[data-mode="montage"] #montage-pane .track-toolbar { position: static; }
@@ -1197,7 +1197,7 @@
   outline: 2px solid var(--focus-ring);
   outline-offset: 2px;
 }
-.app-frame[data-mode="montage"] .panel-layout-dragging:has([data-drag-source]) [data-edge="move"]::before {
+.app-frame[data-mode="montage"] .panel-layout-dragging[data-moving-pane] [data-edge="move"]::before {
   visibility: hidden;
 }
 .app-frame[data-mode="montage"] .panel-layout-dragging { user-select: none; }
@@ -1313,7 +1313,7 @@
   .timeline-header [role="tablist"] { margin-right: 8px; }
   .timeline-header .timeline-tab { padding-inline: 9px; border-radius: 7px; }
   #timeline-view-actions button { border: 0; background: transparent; color: var(--muted); }
-  #montage-pane:has(#timeline-tracks-panel[hidden]) .track-toolbar { display: none; }
+  #montage-pane[data-tracks-hidden] .track-toolbar { display: none; }
   #new-shot-drop { margin: 4px 12px 8px; min-height: 24px; border-color: var(--pane-divider); background: transparent; }
   #shots-empty { background: transparent; }
 

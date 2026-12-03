@@ -8,7 +8,7 @@ const path = require('node:path');
 const { setTimeout: delay } = require('node:timers/promises');
 const { app } = require('electron');
 const { launchDesktop } = require('../src/desktop.cjs');
-const { clickVisible } = require('./desktop-input.cjs');
+const { clickVisible, clickStudioCommand } = require('./desktop-input.cjs');
 const { fixtures } = require('./fixtures.cjs');
 
 // Run on Windows with access to the existing SMB loopback share for the temp drive.
@@ -108,13 +108,13 @@ async function run() {
     await click('#material-import');
     await click('#material-import-files');
     await wait('document.querySelectorAll(".sequence-video .sequence-block[data-selectable]").length === 1', '共享视频应可进入时间线');
-    await click('#save-project');
+    await clickStudioCommand('file', 'save-project', click);
     await wait(el('#notice') + '.textContent.includes("工程已保存")', '保存含网络素材的工程');
     const saved = JSON.parse(await fs.readFile(project, 'utf8'));
     const declared = saved.assets.find(a => a.path === unc(file));
     assert.ok(declared, '工程记录共享原路径');
     picks.push({ title: '打开工程', file: project });
-    await click('#open-project');
+    await clickStudioCommand('file', 'home-open-project', click);
     await wait(el('#notice') + '.textContent.includes("已打开工程") && ' + hasThumbnail(file), '重新打开并还原共享素材');
     await previewVideo();
 
@@ -123,7 +123,7 @@ async function run() {
     declared.path = unc(unselected);
     await fs.writeFile(otherProject, JSON.stringify(saved));
     picks.push({ title: '打开工程', file: otherProject });
-    await click('#open-project');
+    await clickStudioCommand('file', 'home-open-project', click);
     await wait(el('#notice') + '.textContent.includes("已打开工程") && !' + el('#missing-materials') + '.hidden', '未取得许可的共享文件须显示为缺失');
     const offline=await read('shots[0][0].asset');
     assert.equal(offline.missing,true);

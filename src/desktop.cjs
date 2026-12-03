@@ -12,7 +12,7 @@ const { Readable } = require('node:stream');
 const { pathToFileURL } = require('node:url');
 const {
   audioExtensions, imageExtensions, videoExtensions, maxShots, maxCandidates, maxWholeTracks,
-  inspectAsset, createVideoThumbnail, createTrackProxy, supportsHdrToneMap, extractAudioWaveform, extractShortMusicPcm, analyzeNarrationPauses, previewSubtitleStyle, planExtraction, exportBatch,
+  inspectAsset, createVideoThumbnail, createTrackProxy, supportsHdrToneMap, extractAudioWaveform, extractShortMusicPcm, analyzeNarrationPauses, planExtraction, exportBatch,
 } = require('./media.cjs');
 const {musicMix: musicMessages} = require('./ui/messages-zh-cn.js');
 const {normalizeSettings: trimSettings, smartDefaults: smartTrimDefaults} = require('./ui/narration-trim.js');
@@ -52,8 +52,9 @@ const fontFiles = new Map([
 const scheme = 'sd-workbench';
 const page = `${scheme}://app/index.html`;
 const uiFiles = new Set(['/export-formats.js', '/export-settings.js', '/index.html', '/app.js', '/styles.css', '/dialog-focus.js', '/creative-service.js', '/script-workspace.js', '/script-workspace.css',
-  '/editor-text.js', '/text-presets.js', '/bundled-caption-fonts.js', '/caption-inspector.js', '/caption-layout.js', '/caption-inspector.css', '/audio-tools.js', '/waveform.js', '/narration-trim.js', '/music-mix.js', '/draft-music.js', '/batch-variations.js', '/voice-alignment.js', '/draft-transport.js',
+  '/editor-text.js', '/text-presets.js', '/bundled-caption-fonts.js', '/caption-inspector.js', '/startup-project-settings.js', '/caption-layout.js', '/caption-inspector.css', '/audio-tools.js', '/waveform.js', '/narration-trim.js', '/music-mix.js', '/draft-music.js', '/batch-variations.js', '/voice-alignment.js', '/draft-transport.js',
   '/track-organizer.js', '/cover-editor.js', '/visual-editor.js', '/batch-edit.js',
+  '/concat-shell.js', '/concat-shell.css', '/concat-workflow.js', '/concat-workflow.css', '/timeline-pieces.js', '/timeline-pieces.css',
   '/editor-controls.js', '/material-library-view.js', '/timeline-packaging-state.js', '/timeline.js', '/timeline-edit-controls.js', '/timeline-selection.js', '/timeline.css', '/cut-filmstrip.js', '/cut-picture-view.js', '/video-cut-timeline.js', '/cut-track.js', '/cut-track.css', '/layer-motion.js', '/layer-motion.css', '/subprojects.js',
   '/track-workspace.css', '/edit-history.js', '/track-tools.js', '/track-controls.js', '/track-tools.css', '/cloud-tts-dialog.js', '/cloud-tts-dialog.css',
   '/cloud-tts-settings.js', '/cut-shortcuts.js', '/messages-zh-cn.js', '/commands.js', '/command-palette.js', '/command-palette.css',
@@ -672,7 +673,7 @@ async function launchDesktop({
     icon: path.join(__dirname, 'ui', 'assets', 'jiajian-logo.ico'),
     backgroundColor: initialColors.background,
     titleBarStyle: 'hidden',
-    titleBarOverlay: { color: '#00000000', symbolColor: initialColors.symbols, height: 44 },
+    titleBarOverlay: { color: '#00000000', symbolColor: initialColors.symbols, height: 32 },
     autoHideMenuBar: true,
     webPreferences: {
       preload: path.join(__dirname, 'preload.cjs'), sandbox: true, contextIsolation: true, nodeIntegration: false,
@@ -986,7 +987,6 @@ async function launchDesktop({
     clearTrackProxies();
     return performanceCache.clear();
   });
-  handle('workbench:subtitle-style-preview', previewSubtitleStyle);
   handle('workbench:list-drafts', async () => (await drafts.list()).map(publicDraft));
   handle('workbench:delete-draft', (value) => drafts.remove(value));
   handle('workbench:create-draft', async (value) => {
@@ -1941,6 +1941,17 @@ async function launchDesktop({
     }
   });
 
+  let grantedExportDirectory;
+  handle('workbench:choose-export-directory', async () => {
+    if (job || pickerOpen) throw new Error('请先完成当前操作。');
+    pickerOpen = true;
+    try {
+      const picked = await dialogs.showOpenDialog(win, {title:'选择导出目录', properties:['openDirectory','createDirectory']});
+      if (picked.canceled || !picked.filePaths[0]) return null;
+      grantedExportDirectory = {token:randomUUID(), path:picked.filePaths[0]};
+      return grantedExportDirectory;
+    } finally { pickerOpen = false; }
+  });
   handle('workbench:export', async (value) => {
     if (job || pickerOpen) throw new Error('请先完成当前操作。');
     const { mode, config, selection: chosen } = value || {};
@@ -1960,7 +1971,9 @@ async function launchDesktop({
       if (!chosen && plans.batchSummary?.reason) {
         return {...publishPreviewBatch(renderConfig, plans),partialPreview:true};
       }
-      const selection = await dialogs.showOpenDialog(win, { title: '选择导出目录', properties: ['openDirectory', 'createDirectory'] });
+      if (value.outputGrant && grantedExportDirectory?.token !== value.outputGrant) throw new Error('请重新选择导出目录。');
+      const selection = value.outputGrant ? {canceled:false,filePaths:[grantedExportDirectory.path]} :
+        await dialogs.showOpenDialog(win, { title: '选择导出目录', properties: ['openDirectory', 'createDirectory'] });
       if (selection.canceled) return null;
       await checkPlanFolderFiles(plans, signal);
       exportDiagnostic = { phase: 'preflight', count: plans.length };
