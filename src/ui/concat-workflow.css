@@ -69,7 +69,8 @@
 #player-transport .monitor-navigation[data-compact] button:not(#player-play) {display:none;}
 
 #editor-workspace[data-under-export] {visibility:hidden;}
-#concat-export {contain:layout paint style;}
+/* This full-window sheet has an opaque surface in both themes. */
+dialog#concat-export {contain:layout paint style;backdrop-filter:none;}
 #concat-export #preview-batch-list.virtual {contain:strict;overscroll-behavior:contain;scrollbar-gutter:stable;background:var(--surface);will-change:transform;}
 #concat-export #preview-batch-list.virtual .batch-entry {contain:layout paint style;}
 
