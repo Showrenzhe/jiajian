@@ -55,6 +55,7 @@
   <script src="./draft-music.js" defer></script>
   <script src="./voice-alignment.js" defer></script>
   <script src="./caption-layout.js" defer></script>
+  <script src="./timeline-preload.js" defer></script>
   <script src="./draft-transport.js" defer></script>
   <script src="./audio-tools.js" defer></script>
   <script src="./subprojects.js" defer></script>
@@ -350,7 +351,7 @@
         <div id="workbench-actions" class="workbench-actions" hidden>
           <div class="project-actions" role="group" aria-label="工程操作">
             <button type="button" id="open-project" class="secondary"><svg class="ui-icon" aria-hidden="true"><use href="#icon-folderOpen"></use></svg>打开工程</button>
-            <button type="button" id="save-project" class="secondary"><svg class="ui-icon" aria-hidden="true"><use href="#icon-save-project"></use></svg>保存工程</button>
+            <button type="button" id="save-project" class="secondary"><svg class="ui-icon" aria-hidden="true"><use href="#icon-save-project"></use></svg>工程另存为…</button>
           </div>
         </div>
         <div id="audio-toolbar" class="toolbar" hidden>
@@ -645,6 +646,7 @@
                 <label class="line-field">应用范围<select id="track-volume-scope"><option value="clip">当前素材</option><option value="shot">当前分镜</option><option value="all">全部分镜视频</option></select></label>
                 <button type="button" class="secondary" id="track-volume-apply">应用音量</button>
               </fieldset>
+              <button type="button" class="secondary" id="save-startup-settings" title="单项修改会自动记住。点击可将当前工程的所有通用设置用于新工程。">保存为启动默认设置</button>
             </div>
             <div id="inspector-panel-narration" data-inspector-panel role="tabpanel" aria-labelledby="inspector-tab-narration" tabindex="0" hidden>
               <details id="narration-guide"><summary>口播选项说明与推荐设置</summary>
@@ -865,7 +867,6 @@
                 </div>
               </section>
             </div>
-            <button type="button" class="secondary" id="save-startup-settings" title="单项修改会自动记住。点击可将当前工程的所有通用设置用于新工程。">保存为启动默认设置</button>
           </fieldset>
           <p id="audio-settings" class="muted compact" hidden>提取视频的第一条音轨，按原片顺序导出。</p>
         </section>

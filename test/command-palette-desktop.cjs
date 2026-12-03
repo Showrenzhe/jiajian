@@ -163,6 +163,7 @@ async function check() {
     await wait('!' + modal + ' && ' + focused + ' === "track-speed"');
 
     await clickStudioCommand('file','title-home',click);
+    await wait('document.querySelector(".app-frame").dataset.mode === "home" && document.querySelector("#home-open-project").checkVisibility()');
     const available = 'window.editorCommands.get("open-project").when()';
     pendingPicker = Promise.withResolvers();
     await click('#home-open-project');

@@ -7,7 +7,7 @@ function createPreviewFrameHandoff(stage) {
   canvas.className = 'preview-frame-hold';
   canvas.setAttribute('aria-hidden', 'true');
   const pixels=canvas.getContext('2d',{alpha:false,willReadFrequently:true});
-  let pendingFrame, videoCallback, incoming, resumePaused, generation = 0;
+  let pendingFrame, videoCallback, incoming, resumePaused, frameFloor, generation = 0;
 
   function cancelReveal() {
     generation++;
@@ -20,6 +20,7 @@ function createPreviewFrameHandoff(stage) {
     if (videoCallback !== undefined) incoming.cancelVideoFrameCallback(videoCallback);
     videoCallback = undefined;
     incoming = undefined;
+    frameFloor = undefined;
   }
   function clear(parent) {
     if (parent && canvas.parentElement !== parent) return;
@@ -66,11 +67,12 @@ function createPreviewFrameHandoff(stage) {
     source.parentElement.append(canvas);
     return true;
   }
-  function revealWhen(source) {
-    if (!canvas.isConnected || incoming === source) return;
+  function revealWhen(source,earliestFrame) {
+    if (!canvas.isConnected || (incoming===source && (earliestFrame!==undefined || frameFloor===undefined))) return;
     cancelReveal();
     const request = generation;
     incoming = source;
+    frameFloor=earliestFrame;
     const video = source.tagName === 'VIDEO';
     let presented = !video, copiedSrc, copiedTime;
     function ready() {
@@ -79,7 +81,7 @@ function createPreviewFrameHandoff(stage) {
     }
     function check() {
       if (request !== generation) return;
-      if (ready()) {
+      if (ready() && (earliestFrame===undefined || presented)) {
         const copied = copiedSrc === source.currentSrc;
         // On Windows the decoded target can be ready while the paused native
         // surface still shows an older seek. Keep the sampled target on screen
@@ -112,10 +114,15 @@ function createPreviewFrameHandoff(stage) {
       }
       pendingFrame = requestAnimationFrame(check);
     }
-    function onPresented() {
+    function onPresented(_now,metadata) {
       if (request !== generation) return;
       videoCallback = undefined;
-      if (!ready()) { videoCallback = source.requestVideoFrameCallback(onPresented); return; }
+      // A valid currentTime/readyState can precede the matching compositor
+      // frame on Windows. Keep the outgoing picture until the decoded frame
+      // itself reaches the retained part of the retimed source.
+      if (!ready() || (earliestFrame!==undefined && metadata.mediaTime+.0001<earliestFrame)) {
+        videoCallback = source.requestVideoFrameCallback(onPresented); return;
+      }
       presented = true;
       cancelAnimationFrame(pendingFrame);
       pendingFrame = requestAnimationFrame(check);
@@ -501,7 +508,9 @@ window.mountPlayerTools = ({ panel, getClip, getTrackClock, seekTrackSource, isL
     const draft = getDraft() || getIdleDraft();
     if (draft?.end) {
       if (draft.playing) toggleDraft();
-      seekDraft(draft.time + direction / fps(null));
+      const rate=fps(null);
+      const frame=window.projectFrameIndex(draft.time,draft.end,rate)+direction;
+      seekDraft(Math.max(0,Math.min(draft.end,frame/rate)));
       return;
     }
     const clip = getClip();

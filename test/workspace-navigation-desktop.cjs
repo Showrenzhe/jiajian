@@ -20,6 +20,8 @@ async function run() {
   let pick;
   let pickerCalls = 0;
   let savePickerCalls = 0;
+  const emptyProject = path.join(folder, '空工程.jiajian');
+  let saveTarget = emptyProject;
   let cancelSave = false;
   const win = await launchDesktop({ show: false, dataDirectory: path.join(folder, 'profile'), dialogs: {
     async showOpenDialog() {
@@ -28,7 +30,12 @@ async function run() {
       pick = undefined;
       return { canceled: !choice, filePaths: choice ? [choice] : [] };
     },
-    async showSaveDialog() { savePickerCalls++; return { canceled: cancelSave, filePath: project }; },
+    async showSaveDialog(parent, options) {
+      assert.equal(parent, win);
+      assert.equal(options.title, '保存工程');
+      savePickerCalls++;
+      return { canceled: cancelSave, filePath: saveTarget };
+    },
   } });
   const wc = win.webContents;
   wc.debugger.attach();
@@ -138,11 +145,24 @@ async function run() {
     for (const id of ['prepare-preview','start-export','track-slice']) {
       assert.equal(await read(`window.editorCommands.get('${id}').when({source:'palette'})`), false, '空工程不提供 ' + id);
     }
-    await quickSave('本地草稿已保存');
-    await quickSave('本地草稿已保存');
-    assert.equal(await read('(async () => (await window.workbench.listDrafts()).length)()'), 1, '空工程首次快速保存应生成一份真实草稿');
-    assert.equal(savePickerCalls, 0);
-    await home();
+    cancelSave = true;
+    await quickSave('已取消保存工程');
+    assert.equal(await read('(async () => (await window.workbench.listDrafts()).length)()'), 1, '空工程取消保存后仍有自动草稿');
+    await assert.rejects(fs.access(emptyProject), {code:'ENOENT'});
+    cancelSave = false;
+    saveTarget = path.join(folder, '不存在的目录', '空工程.jiajian');
+    await quickSave('工程文件保存失败');
+    saveTarget = emptyProject;
+    await quickSave('工程已保存');
+    assert.deepEqual(JSON.parse(await fs.readFile(emptyProject, 'utf8')).config.shots, []);
+    await setFps(24);
+    await quickSave('工程已保存');
+    assert.equal(JSON.parse(await fs.readFile(emptyProject, 'utf8')).config.fps, 24);
+    assert.equal(savePickerCalls, 3, '取消或失败可再选位置，成功后 Ctrl+S 直接保存原文件');
+    saveTarget = project;
+    win.close();
+    win.close();
+    await wait(current + " === 'home' && !document.querySelector('#home-local-tools').hidden", '编辑台重复关窗应只返回一次首页');
     await media('no-preference', 'active');
     await click('#home-create');
     await wait(current + " === 'montage'", '强制色下应直接进入');
@@ -164,8 +184,9 @@ async function run() {
     await setFps(25);
     await quickSave('工程已保存');
     assert.equal(await fileFps(), 25, '取消另存保留已绑定文件');
-    assert.equal(savePickerCalls, 2, '两次快速保存应直接写入原工程');
-    await home();
+    assert.equal(savePickerCalls, 5, '只有两次另存为打开选择器');
+    win.close();
+    await wait(current + " === 'home'", '关窗应保存并返回首页');
     const movieDraft = '.draft-open[title="剪辑样片"]';
     await wait("document.querySelector('" + movieDraft + " .draft-cover img')?.naturalWidth > 0", '首页应载入草稿的真实视频封面');
     await click(movieDraft);
@@ -173,8 +194,9 @@ async function run() {
     assert.ok(await read("originalPlayer === document.querySelector('#preview') && originalPlayer.videoWidth === 320"));
     assert.ok(await read("document.querySelector('#editor-workspace').contains(document.activeElement)"));
     assert.ok(await read("getComputedStyle(document.querySelector('#editor-workspace')).transform === 'none'"));
+    assert.equal(await read('Number(document.querySelector("#fps").value)'), 25);
     await setFps(60);
-    await quickSave('本地草稿已保存');
+    await quickSave('已取消保存工程');
     assert.equal(await fileFps(), 25, '从草稿打开后不能写回先前绑定的文件');
     await home();
     await wait(current + " === 'home' && !document.querySelector('.draft-cover-transition')", '返回时应清理草稿封面过渡');
@@ -199,9 +221,26 @@ async function run() {
     await home();
     await click('#home-create');
     await setFps(60);
-    await quickSave('本地草稿已保存');
+    await quickSave('已取消保存工程');
     assert.equal(await fileFps(), 30, '新建工程应解除原文件绑定');
-    assert.equal(savePickerCalls, 2);
+    assert.equal(savePickerCalls, 7);
+    const draftsDirectory = path.join(folder, 'profile', 'drafts');
+    await fs.rename(draftsDirectory, draftsDirectory + '.previous');
+    await fs.writeFile(draftsDirectory, '阻止测试草稿写入');
+    try {
+      await setFps(25);
+      win.close();
+      await wait("document.querySelector('#notice').textContent.includes('草稿保存失败')", '草稿写入失败应提示并留在剪辑台');
+      assert.equal(await read(current), 'montage');
+    } finally {
+      await fs.unlink(draftsDirectory);
+      await fs.rename(draftsDirectory + '.previous', draftsDirectory);
+    }
+    win.close();
+    await wait(current + " === 'home'", '修复后可再次关窗并保存');
+    await click('.draft-open[title="未命名草稿"]');
+    await wait(current + " === 'montage'", '重新打开已恢复保存的草稿');
+    assert.equal(await read('Number(document.querySelector("#fps").value)'), 25);
     await home();
     win.setSize(850, 600);
     await wait('innerWidth <= 850', '窗口应缩小至支持的最小宽度');

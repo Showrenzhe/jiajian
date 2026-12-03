@@ -18,10 +18,11 @@ let draftCloseListener;
 function onBeforeDraftClose(callback) {
   if (typeof callback !== 'function' || draftCloseListener) throw new Error('草稿关窗回调无效。');
   const listener = async (_event, token, purpose) => {
-    let ok = false;
+    let result;
     let reason;
-    try { ok = await callback(purpose, () => invoke('workbench:await-cut-close-decision', token)) === true; } catch (error) { reason = error?.message; }
-    await invoke('workbench:complete-draft-close', { token, ok, reason }).catch(() => {});
+    try { result = await callback(purpose, () => invoke('workbench:await-cut-close-decision', token)); } catch (error) { reason = error?.message; }
+    const returnedHome = result === 'home';
+    await invoke('workbench:complete-draft-close', { token, ok: result === true || returnedHome, returnedHome, reason }).catch(() => {});
   };
   draftCloseListener = listener;
   ipcRenderer.on('workbench:before-draft-close', listener);
@@ -106,6 +107,8 @@ contextBridge.exposeInMainWorld('workbench', {
   playbackProxy: (id,fps) => invoke('workbench:playback-proxy',{id,fps}),
   hdrPolicy: () => invoke('workbench:hdr-policy'),
   retimedPreview: (id, options) => invoke('workbench:retimed-preview',{id,options}),
+  warmTrackPreview: (id, fps, original, rate) => invoke('workbench:warm-track-preview',{id,fps,original,rate}),
+  cancelTrackPreload: () => invoke('workbench:cancel-track-preload'),
   proxyDefault: () => invoke('workbench:proxy-default'),
   pickSubtitles: () => invoke('workbench:pick-subtitles'),
   recognizeSpeech: (id) => invoke('workbench:recognize-speech',id),

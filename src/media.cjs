@@ -30,7 +30,7 @@ const { normalizeLayers, normalizeTransform, normalizePackaging, packagingChoice
 const { composeLayers, writeLayerTexts } = require('./packaging-render.cjs');
 const { visualMotion } = require('./layer-motion.cjs');
 const { captionFontFamily } = require('./caption-fonts.cjs');
-const { maxCandidates, minClipSeconds, minEdgeSilence, audioRate, withOutputFrames, pictureFrames, voiceLength, appendLegacyCaptionCues, pieces, repeatVisual, visualDuration, fitVisuals, fitAutomaticVisuals, fixedSpeedPolicy, fixedSpeedVisuals, checkSpeedWindow, placedVideoFrames, fitSegmentedVoice, fitWholeVoice, fitReferenceWhole } = require('./ui/voice-alignment.js');
+const { maxCandidates, minClipSeconds, minEdgeSilence, audioRate, withOutputFrames, pictureFrames, voiceLength, retainedVoiceRange, appendLegacyCaptionCues, pieces, repeatVisual, visualDuration, fitVisuals, fitAutomaticVisuals, fixedSpeedPolicy, fixedSpeedVisuals, checkSpeedWindow, placedVideoFrames, fitSegmentedVoice, fitWholeVoice, fitReferenceWhole } = require('./ui/voice-alignment.js');
 const vendorPath = require('./vendor-path.cjs');
 const { isMaterialPath } = require('./material-path.cjs');
 
@@ -631,20 +631,50 @@ function effectRandom(random) {
   return () => ((state=(Math.imul(state,1664525)+1013904223)>>>0)/0x100000000);
 }
 
-// Placements are saved on the editor's untrimmed narration ruler. A generated
-// take can shorten its seams or reorder its shots while leaving free clips fixed.
-function editorSpeechWindows(shots, segmented, fps) {
+// A placement may have been made before or after the editor measured narration
+// pauses. Both rulers use the first narration take in the original shot order.
+function editorSpeechWindows(shots, segmented, fps, alignment, trimSettings, measuredPauses, editorSeams) {
   const firstRows = segmented.groups.map(() => 0);
-  let originalStart = 0;
-  return shots.map(([picture], index) => {
-    const voice = segmented.pick(firstRows, index);
-    const originalSpan = voice ? (voice.offset ?? 0) + voiceLength({
+  const voices = shots.map((_, index) => segmented.pick(firstRows, index));
+  let rawStart = 0, editedStart = 0;
+  const windows = shots.map(([picture], index) => {
+    const voice = voices[index];
+    const rawSpan = voice ? (voice.offset ?? 0) + voiceLength({
       narration: voice.asset, narrationRanges: voice.ranges, narrationSpeed: voice.speed,
     }) : Math.max(1 / fps, picture.shotDuration ?? picture.duration);
-    const window = { originalStart, originalSpan };
-    originalStart += originalSpan;
+    let editedSpan = rawSpan;
+    const trimHead = Boolean(voices[index-1]), trimTail = Boolean(voices[index+1]);
+    if (voice && alignment !== 'reference' && (trimHead || trimTail)) {
+      editorSeams?.add(voice.asset);
+      const duration = trimSettings.mode === 'smart'
+        ? narrationTrim.buildMap({asset:voice.asset, ranges:voice.ranges, speed:voice.speed,
+          settings:trimSettings, pauses:measuredPauses?.get(voice.asset), trimHead, trimTail}).duration
+        : retainedVoiceRange({narration:voice.asset, narrationRanges:voice.ranges,
+          narrationSpeed:voice.speed},trimHead,trimTail).narrationDuration;
+      editedSpan = (voice.offset ?? 0) + duration;
+    }
+    editedSpan = Math.round(editedSpan * audioRate) / audioRate;
+    const window = { rawStart, rawSpan, editedStart, editedSpan };
+    rawStart += rawSpan;
+    editedStart += editedSpan;
     return window;
   });
+  // A fitted shot identifies the ruler even when its neighbours are manually
+  // shortened. A fit on the raw ruler alone identifies an older placement.
+  let fitsRaw = false, fitsEdited = false;
+  for (const [i, window] of windows.entries()) {
+    for (const clip of shots[i]) {
+      if (clip.videoFollowsShot === false) continue;
+      const raw = fillsSpeechWindow(clip, window.rawStart, window.rawSpan, fps);
+      const edited = fillsSpeechWindow(clip, window.editedStart, window.editedSpan, fps);
+      if (raw && !edited) fitsRaw = true;
+      if (edited && !raw) fitsEdited = true;
+    }
+  }
+  const useRaw = fitsRaw && !fitsEdited;
+  return windows.map(window => ({
+    originalStart:useRaw ? window.rawStart : window.editedStart,
+    originalSpan:useRaw ? window.rawSpan : window.editedSpan}));
 }
 
 function speechPlacementClocks(clips, windows, fps) {
@@ -663,19 +693,26 @@ function nearestPictureFrame(seconds, fps) {
   return Math.round(seconds * fps + 1e-7);
 }
 
+function fillsSpeechWindow(source, start, span, fps) {
+  const length = source.videoWindow ?? source.videoDuration;
+  // The editor stores each slot edge to milliseconds. A half-frame boundary
+  // can round to opposite frame indices on the audio and saved millisecond clocks.
+  const sameEdge = (a,b) => Math.abs(a-b) <= .001001 || nearestPictureFrame(a,fps) === nearestPictureFrame(b,fps);
+  return source.videoStart !== undefined && length !== undefined && sameEdge(source.videoStart,start)
+    && sameEdge(source.videoStart+length,start+span);
+}
+
 function alignSpeechPlacement(source, clock, fps) {
   if (!clock || source.videoStart === undefined || source.videoFollowsShot === false) return source;
   const offset = source.videoStart - clock.originalStart;
-  const window = source.videoWindow ?? source.videoDuration;
-  const sameFrame = (a,b) => nearestPictureFrame(a, fps) === nearestPictureFrame(b, fps);
-  const fillsShot = window !== undefined && sameFrame(source.videoStart, clock.originalStart)
-    && sameFrame(source.videoStart + window, clock.originalStart + clock.originalSpan);
+  const fillsShot = fillsSpeechWindow(source,clock.originalStart,clock.originalSpan,fps);
   // Older drafts may omit the binding flag. The entire fitted shot window is
   // identifiable by both endpoints; older automatic fits also follow within it.
   const follows = source.videoFollowsShot ?? (source.autoFitSpeed && offset >= -1e-7 && offset < clock.originalSpan - 1e-7);
   if (!follows && !(source.videoFit === 'hold' && fillsShot)) return source;
   const result = { ...source, videoStart: Math.max(0, clock.start + (fillsShot ? 0 : offset)) };
   if (fillsShot && clock.span > 0) {
+    result.fillsSpeechWindow = true;
     if (source.videoWindow !== undefined) result.videoWindow = clock.span;
     else result.videoDuration = clock.span;
     if (source.autoFitSpeed && source.asset.kind === 'video' && !fixedSpeedPolicy(source)) {
@@ -743,7 +780,7 @@ function completeDisplacedShots(clips, sourceShots, indices, placementClocks, fp
   return clips.concat(extra);
 }
 
-function planMontage(config, catalog, random = undefined, batchLimit = maxMontageBatch, measuredPauses = undefined) {
+function planMontage(config, catalog, random = undefined, batchLimit = maxMontageBatch, measuredPauses = undefined, editorSeams = undefined) {
   const batchSettings = batchVariations.normalizeSettings(config?.batchRandom);
   random ??= batchVariations.planningRandom(batchSettings, config?.subprojects?.active);
   const checkLayerAsset = (id, kind) => {
@@ -910,7 +947,9 @@ function planMontage(config, catalog, random = undefined, batchLimit = maxMontag
   const narrationVolume = config.narrationVolume === undefined ? 1 : requireNumber(config.narrationVolume, 0, 100, '口播音量') / 100;
   const priority = config.priority === undefined ? 'picture' : config.priority;
   if (!['picture', 'voice'].includes(priority)) throw new Error('请选择有效的混剪合成模式。');
-  const editorWindows = segmented && priority === 'voice' ? editorSpeechWindows(shots, segmented, config.fps) : null;
+  const hasPlacements = allSourcePictures.some(shot => shot.some(clip => clip.videoStart !== undefined));
+  const editorWindows = segmented && priority === 'voice' && hasPlacements
+    ? editorSpeechWindows(shots, segmented, config.fps, alignment, trimSettings, measuredPauses, editorSeams) : null;
 
   const effectUseCounts = new Map();
   const gains = new Map(normalizeVolumeOverrides(config.volumeOverrides??[],(id)=>{requireAsset(catalog,id,'audio');return id;},shots.length)
@@ -1044,7 +1083,8 @@ function planMontage(config, catalog, random = undefined, batchLimit = maxMontag
         const timed=owner.speedOverflow ? {...source,speed:owner.speed,speedOverflow:owner.speedOverflow,duration:source.sourceDuration/owner.speed} : source;
         const {visuals}=fixedSpeedPolicy(timed) ? fixedSpeedVisuals(timed,visualPool(pool,source),videoDuration,outputFrames,config.fps)
           : fitVisuals(source,pieces(source),1,outputFrames,config.fps);
-        return {...owner,...(source.videoStart !== undefined && {videoStart:source.videoStart}),videoFit:'hold',videoDuration,visuals};
+        return {...owner,...(source.videoStart !== undefined && {videoStart:source.videoStart}),
+          ...(source.fillsSpeechWindow && {fillsSpeechWindow:true}),videoFit:'hold',videoDuration,visuals};
       }
       for(const other of sequence) {
         if(other!==full) extraPictures.push(fitPicture(other,{...other,shotIndex:clip.shotIndex,outputFrames:0,outputDuration:0,timelineDuration:0}));
@@ -1061,7 +1101,10 @@ function planMontage(config, catalog, random = undefined, batchLimit = maxMontag
         end + Math.max(1 / config.fps, clip.shotDuration ?? clip.duration), 0));
     const audioDuration = clips.reduce((end, clip) => {
       for(const gap of clip.videoGaps ?? []) end=Math.max(end,gap.start+gap.span);
-      return clip.videoStart===undefined ? end : Math.max(end,clip.videoStart+pictureSpan(clip,clip.outputDuration ?? clip.duration));
+      // A picture fitted to a speech slot ends on the video frame grid. Its
+      // rounding must not add samples to the narration or background music.
+      return clip.videoStart===undefined || clip.fillsSpeechWindow ? end
+        : Math.max(end,clip.videoStart+pictureSpan(clip,clip.outputDuration ?? clip.duration));
     }, sequenceDuration);
     const duration = Math.max(pictureDuration, Math.ceil(audioDuration * config.fps - 1e-7) / config.fps);
     const leading = clips.slice(0, musicStartIndex);

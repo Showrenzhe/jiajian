@@ -1083,7 +1083,7 @@ async function run() {
   assert.equal(await visible(), 0);
   wc.debugger.detach();
   console.log('Passed all nine pane tilings, gutter-only span handles, shared borders, two-axis junctions, compact scrolling, live panel swaps, cancellation, touch, reduced motion, keyboard, migration, clipping, and persistence.');
-  win.close();
+  app.quit();
 }
 
 run().catch((error) => { console.error(error); app.exit(1); });

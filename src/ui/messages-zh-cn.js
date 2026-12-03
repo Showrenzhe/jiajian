@@ -137,7 +137,7 @@
     'add-text':'加文字', 'add-sticker':'加贴纸', 'video-speed':'调整视频倍速',
     'settings.appearance':'设置', 'settings.shortcuts':'快捷键', 'settings.export':'导出设置与队列', 'open-project':'打开工程',
     'unmute-video':'取消静音', 'pause-timeline':'暂停时间线', 'project-undo':'撤销', 'project-redo':'重做',
-    'add-shot':'新增分镜', 'save-project-as':'保存工程',
+    'add-shot':'新增分镜', 'save-project-as':'工程另存为…',
     'panel-layout-reset':'恢复默认布局', 'title-home':'返回首页', 'nav-toggle':'切换侧栏', 'nav-expand':'展开侧栏', 'nav-collapse':'收起侧栏',
     'software-update-entry':'软件更新', 'update-notice-dismiss':'收起本次更新提醒', 'draft-context-delete':'删除',
     'material-context-target':'选择其他分镜或新建…', 'material-context-rename':'重命名文件夹', 'material-context-remove':'从素材库移除', 'material-context-audio':'音频处理',
@@ -245,7 +245,7 @@
     ['start-export','导出','勾选要保留的组合，点击导出并选择保存目录。'],
   ],
   keys: { undo:'撤销', redo:'重做', split:'分割', trimLeft:'剪掉左侧', trimRight:'剪掉右侧',
-    reverse:'倒放', mirror:'镜像', crop:'裁剪画面', rotate:'旋转', save:'快速保存',
+    reverse:'倒放', mirror:'镜像', crop:'裁剪画面', rotate:'旋转', save:'保存工程',
     back:'前一帧', forward:'后一帧', backTen:'后退十帧', forwardTen:'前进十帧' },
   emptyVideo:'拖入视频或图片到此处', emptyVoice:'拖入口播音频到此处',
   timelineMenu: {

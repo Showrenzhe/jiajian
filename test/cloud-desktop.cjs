@@ -530,7 +530,7 @@ async function run() {
       fixture.server.close(resolve);
       fixture.server.closeAllConnections();
     });
-    if (win && !win.isDestroyed()) win.close();
+    if (win && !win.isDestroyed()) app.quit();
   }
 }
 

@@ -148,8 +148,8 @@
     return rate > 16 || (rate > 0 && rate < 0.0625);
   }
 
-  function shouldRetimeVideo(asset, rate) {
-    return asset?.kind === 'video' && !asset.alpha && rate >= 4 && rate <= 16;
+  function shouldRetimeVideo(asset, rate, maximum=16) {
+    return asset?.kind === 'video' && !asset.alpha && rate >= 4 && rate <= maximum;
   }
 
   function nativeVideoRate(rate) {
@@ -161,6 +161,12 @@
     if(clip?.videoWindow!==undefined) return clip.videoWindow;
     if (clip?.videoFit === 'hold') return clip.videoDuration;
     return Math.min(shotSpan, clip?.videoDuration ?? shotSpan);
+  }
+
+  // The exclusive end can fall on a frame boundary or inside the last frame.
+  function projectFrameIndex(seconds, duration, fps) {
+    const last = Math.ceil(duration * fps - 1e-7) - 1;
+    return Math.max(0, Math.min(last, Math.floor(seconds * fps + 1e-7)));
   }
 
   function videoLaneCells(shots, starts, widths) {
@@ -293,7 +299,7 @@
     });
   }
 
-  const tools = { normalizeTimelineMarkers, splitRanges, candidateVideoLanes, pinCandidateLanes, minVideoSpeed, fitVideoSpeed, videoSpeedDecision, applyVideoSpeedDecision, placedVideoSpeed, sampleVideoRate, shouldRetimeVideo, nativeVideoRate, pictureSpan, videoLaneCells, emptyVideoCells,
+  const tools = { normalizeTimelineMarkers, splitRanges, candidateVideoLanes, pinCandidateLanes, minVideoSpeed, fitVideoSpeed, videoSpeedDecision, applyVideoSpeedDecision, placedVideoSpeed, sampleVideoRate, shouldRetimeVideo, nativeVideoRate, pictureSpan, projectFrameIndex, videoLaneCells, emptyVideoCells,
     pictureCutWindows, reservedVideoCells, normalizeVideoGaps, videoGroupLeaders, candidatePreferenceOwner, joinedVideoSequence, soloLaneSequence, usesPlacedVideoSource };
   if (typeof module === 'object' && module.exports) module.exports = tools;
   else Object.assign(window, tools);

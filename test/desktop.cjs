@@ -278,6 +278,8 @@ async function runDraftPhase(phase, root, video, narration) {
     await click('#narration-review-close');
     await fs.writeFile(path.join(root, 'draft-reopened.json'), JSON.stringify({ draftFile, trim, video, narration }, null, 2));
   }
+  win.close();
+  await waitFor('mode === "home" && !document.querySelector("#home-local-tools").hidden', '编辑台关窗应保存草稿并回到首页');
   const closed = once(win, 'closed');
   win.close();
   await closed;
@@ -1465,7 +1467,7 @@ async function run() {
   const reopenedDraft = JSON.parse(await fs.readFile(path.join(root, 'draft-reopened.json'), 'utf8'));
   await fs.writeFile(path.join(root, 'passed.json'), JSON.stringify({ project: path.basename(project), voiceProject: path.basename(voiceProject), segmentProject: path.basename(segmentProject), folderProject: path.basename(folderProject), reopenedDraft, montage: videos, selectedVideos, audio: audios, durations, previewDuration: previewInfo[2], voicePreviewDuration, segmentPreviewDuration }, null, 2));
   console.log(`桌面流程通过。测试素材、成片和界面截图在 ${root}`);
-  win.close();
+  app.quit();
 }
 
 const [phase, draftRoot, draftVideo, draftNarration] = process.argv.slice(2);
