@@ -255,24 +255,44 @@
       .sort((a,b)=>a.videoStart-b.videoStart);
   }
 
-  // Solo monitors a physical video track. Distinct placements on that track
-  // play in time order even when their montage alternatives share one owner.
-  function soloLaneSequence(shot, focus, controls, shotSpan) {
-    if (focus?.videoStart === undefined || !controls || (focus.videoLane !== undefined && !controls['vis' + focus.videoLane]?.solo)) return [];
+  // One shot can own several successive placements in the same physical row.
+  // Keep overlapping montage alternatives subject to the original choice.
+  function placedLaneSequence(shot, focus, shotSpan, soloControls) {
+    if (focus?.videoStart === undefined || shot.length < 2) return [];
     const variants = shot.filter(clip => Boolean(clip.mirror) === Boolean(focus.mirror));
     const lanes = candidateVideoLanes(variants);
     const lane = lanes[variants.indexOf(focus)];
-    if (!controls['vis' + lane]?.solo) return [];
-    const sequence = variants.filter((clip, i) => lanes[i] === lane && clip.enabled !== false && clip.videoStart !== undefined)
-      .sort((a, b) => a.videoStart - b.videoStart);
-    if (sequence.length < 2 || !sequence.includes(focus) || !sequence.some(clip => clip.videoFit === 'hold')) return [];
-    let end = 0;
-    for (const clip of sequence) {
+    if (soloControls && !soloControls['vis' + lane]?.solo) return [];
+    const candidates = variants.filter((clip, i) => lanes[i] === lane && clip.enabled !== false && clip.videoStart !== undefined);
+    if (candidates.length < 2 || !candidates.includes(focus)) return [];
+    if (soloControls && !candidates.some(clip => clip.videoFit === 'hold')) return [];
+    const byStart = (a, b) => a.videoStart - b.videoStart;
+    const sequence = [...candidates].sort(byStart);
+    const ends = new Map();
+    for (const clip of candidates) {
       const span = pictureSpan(clip, shotSpan ?? clip.shotDuration ?? clip.videoDuration ?? clip.duration);
-      if (!(span > 0) || clip.videoStart < end - 1e-7) return [];
-      end = clip.videoStart + span;
+      if (!(span > 0)) return [];
+      ends.set(clip, clip.videoStart + span);
     }
-    return sequence;
+    if (sequence.every((clip, i) => !i || clip.videoStart >= ends.get(sequence[i-1]) - 1e-7)) return sequence;
+    if (soloControls) return []; // Keep the export planner's existing overlap policy.
+
+    // Imported projects can contain overlapping alternatives. Prioritize the
+    // chosen take (including joined pieces), then fill disjoint windows on this row.
+    const joined = joinedVideoSequence(shot, focus);
+    const kept = joined.length ? [...joined] : [focus];
+    if (kept.some(clip => !ends.has(clip))) return [];
+    const originalCount = kept.length;
+    for (const clip of candidates) {
+      if (kept.some(other => clip.videoStart < ends.get(other) - 1e-7 && other.videoStart < ends.get(clip) - 1e-7)) continue;
+      kept.push(clip);
+    }
+    return kept.length > originalCount ? kept.sort(byStart) : [];
+  }
+
+  // Export chooses a montage candidate unless its physical row was soloed.
+  function soloLaneSequence(shot, focus, controls, shotSpan) {
+    return controls ? placedLaneSequence(shot, focus, shotSpan, controls) : [];
   }
 
   function usesPlacedVideoSource(clip, voicePriority) {
@@ -294,7 +314,7 @@
   }
 
   const tools = { normalizeTimelineMarkers, splitRanges, candidateVideoLanes, pinCandidateLanes, minVideoSpeed, fitVideoSpeed, videoSpeedDecision, applyVideoSpeedDecision, placedVideoSpeed, sampleVideoRate, shouldRetimeVideo, nativeVideoRate, pictureSpan, videoLaneCells, emptyVideoCells,
-    pictureCutWindows, reservedVideoCells, normalizeVideoGaps, videoGroupLeaders, candidatePreferenceOwner, joinedVideoSequence, soloLaneSequence, usesPlacedVideoSource };
+    pictureCutWindows, reservedVideoCells, normalizeVideoGaps, videoGroupLeaders, candidatePreferenceOwner, joinedVideoSequence, placedLaneSequence, soloLaneSequence, usesPlacedVideoSource };
   if (typeof module === 'object' && module.exports) module.exports = tools;
   else Object.assign(window, tools);
 })();
