@@ -428,6 +428,16 @@ const draftAutosave = window.createDraftAutosave({
 });
 api.onBeforeDraftClose(async (purpose, awaitDecision) => {
   startupProjectSettings.commitPending();
+  const returnHome = purpose === 'window' && mode === 'montage';
+  if (returnHome && operation) {
+    sayProject('请等待当前操作完成后再关闭剪辑台。');
+    return false;
+  }
+  if (returnHome) {
+    const modal = $('dialog:modal');
+    modal?.requestClose();
+    if ($('dialog:modal')) return false;
+  }
   if (cutEditor?.dirty()) {
     if (purpose === 'update') throw new Error('请先应用或放弃当前片段的裁剪，再重启更新。');
     await awaitDecision();
@@ -439,6 +449,17 @@ api.onBeforeDraftClose(async (purpose, awaitDecision) => {
     if (cloudTtsSettingsDialog?.hasUnsavedChanges()) throw new Error('请先保存或关闭配音设置，再重启更新。');
     if (scriptWorkspace && !scriptWorkspace.flush()) throw new Error('脚本草稿保存失败，请检查后重试。');
     if (mode === 'montage') draftAutosave.stage(draftTitle(), JSON.stringify(montageConfig()));
+  }
+  if (returnHome) {
+    const frame = $('.app-frame');
+    frame.inert = true;
+    try {
+      draftAutosave.stage(draftTitle(), JSON.stringify(montageConfig()), { ensureDraft: true });
+      if (!await flushCurrentDraft()) return false;
+    } finally {
+      frame.inert = false;
+    }
+    return await setMode('home') ? 'home' : false;
   }
   return draftAutosave.flush();
 });
@@ -680,6 +701,13 @@ function timelinePreviewSource(asset, retimeRate, playing) {
   return standardSource();
 }
 
+function warmTimelineSource(asset,rate) {
+  const reduced=usePreviewProxy(asset,true), fps=previewFps();
+  if(rate===1 && !reduced && !needsNormalizedPreview(asset)) return null;
+  return api.warmTrackPreview(asset.id,fps,!reduced,rate).then(url=>
+    url && {url,sourceScale:rate,reduced,fps:rate>1 || asset.vfr ? fps : asset.fps});
+}
+
 function switchPreviewSource(clip, url, proxy, original=false) {
   if (player.getAttribute('src') === url) return;
   if (!timeline?.draftState()) previewHandoff.capture();
@@ -705,6 +733,7 @@ async function loadPreviewProxy(clip, request, reduced) {
 }
 
 function changePreviewQuality() {
+  timeline?.resetPreload();
   const draft = timeline?.draftState();
   if (draft) timeline.seekDraft(draft.time,true);
   const clip = monitorClip();
@@ -3030,6 +3059,7 @@ function commitMode(value, { focusDraft = false, workflowId = activeWorkflow } =
   const returningTool = value === 'home' ? homeToolOpener : null;
   homeToolOpener = mode === 'home' && localTools.contains(document.activeElement) ? document.activeElement : null;
   draftLibrary.cancelCoverTransition();
+  timeline?.resetPreload();
   timeline?.stopDraftPlayback();
   if (mode === 'montage') cutEditor?.close();
   cancelMaterialMarquee();
@@ -3585,7 +3615,9 @@ function openCloudTtsSettings({ showAppearance = false } = {}) {
   cloudTtsSettingsDialog ??= window.mountCloudTtsSettings($('#cloud-tts-settings-workspace'), {
     load: api.cloudTtsSettings,
     save: api.saveCloudTtsSettings,
-    performance: { load: api.performanceSettings, rendering: api.setRenderingMode, save: savePreviewSettings, folder: api.chooseProxyFolder, clear: api.clearProxyCache },
+    performance: { load: api.performanceSettings, rendering: api.setRenderingMode, save: savePreviewSettings,
+      folder:async()=>{const settings=await api.chooseProxyFolder();refreshPreviewSources();return settings;},
+      clear:async()=>{timeline?.resetPreload(false);const settings=await api.clearProxyCache();timeline?.resetPreload(false);return settings;} },
     verify: api.verifyBreezeAccess,
     openKeys: api.openBreezeKeys,
     openExportSettings: () => exportSettings.open(),
@@ -4546,50 +4578,35 @@ function sayProject(message) {
   status.hidden = !message;
 }
 
-async function saveProject() {
-  if (operation || mode !== 'montage') return;
-  const config = montageConfig();
-  operation = 'project';
-  sayProject('');
-  updateControls();
-  try {
-    const result = await api.saveProject(config);
-    if (result) {
-      projectName = result.name;
-      projectToken = result.projectToken;
-      sayProject([`工程已保存：${result.name}`, result.libraryWarning].filter(Boolean).join(' · '));
-    }
-  } catch (error) {
-    sayProject(error.message);
-  } finally {
-    operation = '';
-    updateControls();
-  }
-}
-
-async function quickSaveProject() {
+async function saveProject({ saveAs = false } = {}) {
   if (operation || mode !== 'montage') return;
   const cutNote = cutEditor?.dirty() ? '当前片段需先应用裁剪。' : '';
   operation = 'quick-save';
   try {
     const config = montageConfig();
     updateControls();
-    sayProject('正在快速保存…');
+    sayProject('正在保存工程…');
     draftAutosave.stage(draftTitle(), JSON.stringify(config), { ensureDraft: true });
     const draftSaved = await draftAutosave.flush();
-    const draftError = draftSaved ? '' : '草稿保存失败：' + $('#draft-save-status').title;
-    if (!projectToken) {
-      sayProject(draftError || ['本地草稿已保存。', cutNote].filter(Boolean).join(' '));
-      return;
-    }
+    const draftStatus = draftSaved ? '本地草稿已保存。' : '草稿保存失败：' + $('#draft-save-status').title;
     try {
-      await api.quickSaveProject(projectToken, config);
-      sayProject([`工程已保存：${projectName}`, draftError, cutNote].filter(Boolean).join(' · '));
+      let libraryWarning;
+      if (saveAs || !projectToken) {
+        const result = await api.saveProject(config);
+        if (!result) {
+          sayProject(['已取消保存工程。', draftStatus, cutNote].filter(Boolean).join(' '));
+          return;
+        }
+        projectName = result.name;
+        projectToken = result.projectToken;
+        libraryWarning = result.libraryWarning;
+      } else await api.quickSaveProject(projectToken, config);
+      sayProject([`工程已保存：${projectName}`, libraryWarning, !draftSaved && draftStatus, cutNote].filter(Boolean).join(' · '));
     } catch (error) {
-      sayProject('工程文件保存失败：' + error.message + ' · ' + (draftError || '本地草稿已保存。'));
+      sayProject('工程文件保存失败：' + error.message + ' · ' + draftStatus);
     }
   } catch (error) {
-    sayProject('快速保存失败：' + error.message);
+    sayProject('保存工程失败：' + error.message);
   } finally {
     operation = '';
     updateControls();
@@ -6193,7 +6210,9 @@ cutEditor = window.createCutTrackEditor({
 });
 timeline = window.mountEditTimeline($('#timeline-clock'), {
   musicBus:playerTools.musicBus,
-  previewHandoff, previewSource:timelinePreviewSource,
+  previewHandoff, previewSource:timelinePreviewSource, warmSource:warmTimelineSource,
+  cancelWarm:()=>{void api.cancelTrackPreload().catch(()=>{});}, inEditor:()=>mode==='montage',
+  previewFormat:()=>JSON.stringify([previewFps(),$('#player-quality').value,projectProxyEnabled]),
   previewPieceFrame(clip,sourceTime){timeline.stopDraftPlayback();seekTimelineVideo(clip,sourceTime);},
   draftPlaybackChanged:()=>{syncTimelinePlayButton(); playerTools.sync();},
   draftTick:()=>playerTools.updatePosition(),
@@ -6605,11 +6624,11 @@ function mountEditorCommands() {
   commandRegistry.bind('settings.export', {when:available, run:() => exportSettings.open({editor:mode==='montage'})});
   commandRegistry.bind('settings.shortcuts', {run:context => window.cutShortcuts.openSettings(context?.target ?? $('#cut-shortcuts-entry'))});
   commandRegistry.bind('open-project', {when:available, run:() => openProject()});
-  commandRegistry.bind('save-project-as', {when:() => montage() && !$('#save-project').disabled, run:saveProject});
+  commandRegistry.bind('save-project-as', {when:() => montage() && !$('#save-project').disabled, run:() => saveProject({saveAs:true})});
   commandRegistry.bind('add-shot', {when:context => editingTimeline(context) && !insertShotError(shots.length), run:() => {
     if (insertShot(shots.length)) visualTrackLane.lastElementChild.querySelector('.add-candidate').focus();
   }});
-  commandRegistry.bind('quick-save', {when:montage, run:quickSaveProject});
+  commandRegistry.bind('quick-save', {when:montage, run:saveProject});
   commandRegistry.bind('play-timeline', {when:context => editingTimeline(context) && !$('#timeline-play').disabled, run:()=>toggleTimelinePlayback()});
   const mainTimeline = () => montage() && $('#timeline-cut-editor').hidden &&
     !$('#timeline-tracks-panel').hidden && $('#timeline-view').value === 'time';

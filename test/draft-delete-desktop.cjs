@@ -23,7 +23,7 @@ const card = name => '.draft-open[title=' + JSON.stringify(name) + ']';
 
 async function edit(root, phase) {
   const profile = path.join(root, 'profile');
-  const win = await launchDesktop({ show: false, dataDirectory: profile });
+  const win = await launchDesktop({ show: false, dataDirectory: profile, dialogs: {showSaveDialog: async () => ({canceled:true})} });
   const wc = win.webContents;
   wc.setBackgroundThrottling(false);
   wc.debugger.attach();
@@ -172,7 +172,7 @@ async function edit(root, phase) {
   } finally {
     wc.debugger.detach();
     const closed = once(win, 'closed');
-    win.close();
+    app.quit();
     await closed;
   }
 }

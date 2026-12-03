@@ -37,6 +37,23 @@ test('fast preview changes keep a bounded encoder queue and produce the latest p
   assert.ok(started <= 3, '快速浏览只应生成最先和最后请求的代理，实际 ' + started);
 });
 
+test('leaving a timeline cancels its obsolete encoder before the new project warms',async t=>{
+  const began=Promise.withResolvers();
+  let first=true;
+  const {cache,assets}=await setup(t,async(_asset,file,signal)=>{
+    if(first) {
+      first=false;began.resolve();
+      await new Promise((_,reject)=>signal.addEventListener('abort',()=>reject(signal.reason),{once:true}));
+    }
+    await fs.writeFile(file,'proxy');
+  });
+  const stale=assert.rejects(cache.proxy(assets[0],{background:'timeline'}),{name:'AbortError'});
+  await began.promise;
+  cache.cancelTimeline();
+  assert.ok(await cache.proxy(assets[1],{background:'timeline'}));
+  await stale;
+});
+
 test('a retimed preview preserves moving frames and source sound across the entire shot and reuses its cache', async t => {
   let encodes = 0;
   const {dir,cache} = await setup(t,(...args) => { encodes++; return createTrackProxy(...args); });
@@ -66,6 +83,9 @@ test('a retimed preview preserves moving frames and source sound across the enti
   const otherRate = await cache.proxy(asset,{retime:{...options,rate:4}});
   const otherFps = await cache.proxy(asset,{retime:{...options,fps:24}});
   assert.equal(new Set([proxy,low,otherRate,otherFps]).size,4);
+  const fast = await cache.proxy(asset,{background:'timeline',retime:{...options,rate:24}});
+  const fastMedia=await inspectAsset(fast,'video');
+  assert.ok(Math.abs(fastMedia.duration-asset.duration/24)<=1/60 && fastMedia.audioIndex!==null);
 });
 
 test('clear and changing folders wait for unpublished output and keep cache views consistent', async t => {

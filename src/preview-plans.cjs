@@ -17,12 +17,12 @@ async function prepareMontagePlans(config, catalog, { signal, random, batchLimit
   if (!seams && !picture) return planMontage(config, catalog, random, batchLimit);
 
   const draws = [];
+  const toAnalyze = new Set();
   const plans = planMontage(config, catalog, () => {
     const value = random();
     draws.push(value);
     return value;
-  }, batchLimit);
-  const toAnalyze = new Set();
+  }, batchLimit, undefined, toAnalyze);
   for (const { clips,narration,narrationMap } of plans) {
     if (picture) {
       if (narrationMap?.reason === 'hard' && narrationMap.duration > 0) toAnalyze.add(narration);

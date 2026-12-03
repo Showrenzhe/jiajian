@@ -62,6 +62,22 @@ async function worker() {
   const defaults = ['9:16', 1080, 60, 29, 'segmented', 330, true];
   if (phase === 'write') {
     await create();
+    assert.equal(await read("document.querySelectorAll('#save-startup-settings').length"), 1);
+    for (const name of ['narration', 'subtitles', 'music', 'montage', 'visual']) {
+      await click('#inspector-tab-' + name);
+      const visual = name === 'visual';
+      assert.equal(await read("document.querySelector('#save-startup-settings').checkVisibility()"), visual, name);
+      // Tab from the preceding control on the visual page, or the last control on another page.
+      await read(`(() => {
+        const panel = document.querySelector('[data-inspector-panel]:not([hidden])');
+        const fields = [...panel.querySelectorAll('button, input, select, textarea, summary, [tabindex]')];
+        fields.filter(el => el.id !== 'save-startup-settings' && el.tabIndex >= 0 &&
+          !el.matches(':disabled') && el.checkVisibility()).at(-1).focus();
+      })()`);
+      for (const type of ['rawKeyDown', 'keyUp']) await wc.debugger.sendCommand('Input.dispatchKeyEvent',
+        {type, key:'Tab', code:'Tab', windowsVirtualKeyCode:9});
+      assert.equal(await read("document.activeElement.id === 'save-startup-settings'"), visual, name + ' Tab');
+    }
     await change('#ratio', '9:16');
     await change('#fps', '60');
     await change('#resolution', '1080');
@@ -141,7 +157,7 @@ async function worker() {
     assert.equal(await read('montageConfig().shots.length'), 0);
   }
   require('node:fs').writeSync(1, 'startup-settings worker passed ' + phase + '\n');
-  win.close();
+  app.quit();
 }
 
 async function orchestrate() {

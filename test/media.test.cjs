@@ -291,6 +291,45 @@ test('exported frames follow the selected shots across shortened narration seams
   }
 });
 
+test('smart-trimmed editor placements retain the final picture and an explicitly shortened ending at 60 fps', async t => {
+  const {catalog,output} = await fixtureDirectory(t);
+  const file = path.join(output,'seam.wav');
+  await ffmpeg(['-f','lavfi','-i','sine=frequency=440:sample_rate=48000:duration=0.375',
+    '-af','apad','-t','0.755','-c:a','pcm_s16le',file]);
+  catalog.set('seam',await inspectAsset(file,'audio'));
+  const config = {...montage, fps:60, count:1, priority:'voice', narrationMode:'segmented',
+    narrationTrim:{mode:'smart'}, segmentNarrationIds:[['seam'],['music']], autoSpeedRange:{min:.25,max:30},
+    trackControls:{vis0:{hidden:true}}, shots:['red','green'].map(id=>[{id,start:0,end:.8,videoLane:1}])};
+  const [reference] = await prepareMontagePlans(config,catalog);
+  const [first,last] = reference.clips;
+  assert.ok(first.timelineDuration > .49 && first.timelineDuration < .50, 'the measured seam removes about 0.26 s');
+  const rounded = seconds => Math.round(seconds * 1000) / 1000;
+  const at = rounded(first.timelineDuration);
+  const finalSpan = rounded(first.timelineDuration + last.timelineDuration) - at;
+  const place = (shot,videoStart,videoDuration) => ({...shot,videoStart,videoDuration,
+    videoFit:'hold',videoFollowsShot:true,autoFitSpeed:true,speedMode:'auto',speed:.8/videoDuration});
+  for (const gap of [0,1]) {
+    const before = place(config.shots[0][0],0,at);
+    const after = place(config.shots[1][0],at,finalSpan-gap/60);
+    const [plan] = await prepareMontagePlans({...config,shots:[[before],[after]]},catalog);
+    assert.equal(plan.duration,reference.duration);
+    assert.equal(plan.audioDuration ?? plan.duration,reference.audioDuration ?? reference.duration);
+    const {results,failures} = await exportBatch([plan],output);
+    assert.deepEqual(failures,[]);
+    const expected = [['red',first.outputFrames],['green',last.outputFrames-gap]];
+    if (gap) expected.push(['black',gap]);
+    await assertExportFrames(results[0].path,expected);
+  }
+  // This take never uses the first recording, but its saved video placements
+  // are relative to that recording's measured seam in the editor.
+  const [alternate] = await prepareMontagePlans({...config,
+    segmentNarrationIds:[['seam','music'],['music','music']],
+    shots:[[place(config.shots[0][0],0,at)],[place(config.shots[1][0],at,finalSpan)]]},
+    catalog,{random:()=>.99});
+  assert.equal(alternate.clips[0].narration,catalog.get('music'));
+  assert.equal(alternate.clips[1].videoStart,alternate.clips[0].outputDuration);
+});
+
 test('a fixed picture in another shot preserves the selected footage and intentional gaps in the export', async t => {
   const { catalog, output } = await fixtureDirectory(t);
   const fixed = { id: 'green', start: 0, end: 0.2, videoLane: 0,

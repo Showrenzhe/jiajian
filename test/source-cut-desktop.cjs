@@ -340,6 +340,12 @@ async function check() {
     await click('dialog:modal [data-cut-leave="cancel"]');
     await wait('!document.querySelector(".cut-leave-dialog")','返回首页前确认');
     assert.equal(await read(count),2,'取消返回必须保留未应用修改');
+    win.close();
+    win.close();
+    await wait('document.querySelectorAll(".cut-leave-dialog:modal").length === 1','原生关窗只询问一次未应用裁剪');
+    await click('dialog:modal [data-cut-leave="cancel"]');
+    await wait('!document.querySelector(".cut-leave-dialog")','取消原生关窗');
+    assert.equal(await read(count),2,'取消关窗应留在精剪并保留修改');
     await clickStudioCommand('file', 'home-open-project', click);
     await click('dialog:modal [data-cut-leave="discard"]');
     await wait('!'+q(monitor)+' && !'+q('#timeline-cut-editor')+'.checkVisibility() && !!'+q(mainClip(1)),'打开另一个工程应释放剪辑监看');

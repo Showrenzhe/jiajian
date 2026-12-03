@@ -64,6 +64,21 @@ test('monitor scrubs reuse crossed boundaries and restore overlapping entries on
   expectVisible();
 });
 
+test('the last project frame contains an exact or partial end, including saved decimal timing', () => {
+  const { projectFrameIndex } = require('../src/ui/track-tools.js');
+  for (const fps of [24,25,30,60]) {
+    const end=39, frame=39*fps-1;
+    assert.equal(projectFrameIndex(end,end,fps),frame);
+    assert.equal(projectFrameIndex(end+Number.EPSILON*end,end+Number.EPSILON*end,fps),frame);
+    assert.equal(projectFrameIndex(end-.25/fps,end-.25/fps,fps),frame);
+    assert.equal(projectFrameIndex((frame-1)/fps,end,fps),frame-1);
+    assert.equal(projectFrameIndex(.001,.001,fps),0);
+  }
+  assert.equal(projectFrameIndex(38.992,38.992,60),2339);
+  assert.equal(projectFrameIndex(38.991,38.992,60),2339);
+  assert.equal(projectFrameIndex(38.967,38.992,60),2338);
+});
+
 test('the five organizer operations keep occupied rows and move only out-of-bounds graphics', () => {
   const original = {
     shots: [[{id:'clip'}], [{id:'clip2'}]], ratio:'16:9', resolution:720, narrationMode:'segmented',

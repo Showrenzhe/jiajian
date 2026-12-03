@@ -175,7 +175,7 @@ async function check(dir) {
     await click('#cut-shortcuts-reset');
     await click(bind('split'));
     await key('s',2);
-    assert.match(await read('document.querySelector("#cut-shortcuts-status").textContent'), /已分配.*快速保存/);
+    assert.match(await read('document.querySelector("#cut-shortcuts-status").textContent'), /已分配.*保存工程/);
     await key('Escape');
     if (process.env.JIAJIAN_SHORTCUT_SCREENSHOT) {
       const shot = process.env.JIAJIAN_SHORTCUT_SCREENSHOT;

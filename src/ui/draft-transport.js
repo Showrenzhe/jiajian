@@ -6,7 +6,8 @@
   const musicMix = typeof module === 'object' && module.exports ? require('./music-mix.js') : window.musicMix;
   const captionLayout = typeof module === 'object' && module.exports ? require('./caption-layout.js') : window.captionLayout;
   const waveformSource = typeof module === 'object' && module.exports ? require('./waveform.js').waveformSource : window.waveformSource;
-  const { candidateVideoLanes, pictureSpan, videoLaneCells, pictureCutWindows, soloLaneSequence, joinedVideoSequence, videoGroupLeaders, usesPlacedVideoSource, placedVideoSpeed, sampleVideoRate, shouldRetimeVideo } = typeof module === 'object' && module.exports ? require('./track-tools.js') : window;
+  const createTimelinePreload = typeof module === 'object' && module.exports ? require('./timeline-preload.js').createTimelinePreload : window.createTimelinePreload;
+  const { candidateVideoLanes, pictureSpan, projectFrameIndex, videoLaneCells, pictureCutWindows, soloLaneSequence, joinedVideoSequence, videoGroupLeaders, usesPlacedVideoSource, placedVideoSpeed, sampleVideoRate, shouldRetimeVideo } = typeof module === 'object' && module.exports ? require('./track-tools.js') : window;
   const controls = typeof module === 'object' && module.exports ? require('./track-controls.js') : window.trackControls;
 
   function eligiblePictures(shot,state,lanes=candidateVideoLanes(shot)) {
@@ -521,7 +522,45 @@
     return entries.sort((a,b)=>a.start-b.start);
   }
 
-  function transport(stage,{tick,changed,previewSource,handoff,getRange,musicBus,musicError}) {
+  function firstProxySample(start,proxy) {
+    const step=proxy.sourceScale/proxy.fps;
+    return Math.ceil(start/step-1e-7)*step;
+  }
+  function fitsProxy(entry,proxy) {
+    if(!(proxy?.sourceScale>1 && proxy.fps>0)) return true;
+    const fits=(start,length)=>firstProxySample(start,proxy)<Math.min(entry.asset.duration,start+length)-1e-7;
+    if(entry.cycleParts) return entry.cycleParts.every(part=>fits(part.start,part.sourceDuration));
+    return fits(entry.source,entry.cycle || ((entry.mediaEnd ?? entry.end)-(entry.mediaStart ?? entry.start))*entry.rate);
+  }
+  function sourceAt(entry,elapsed,item,proxy) {
+    const source=entry.source+elapsed*entry.rate;
+    if(entry.loop) return source%entry.asset.duration;
+    let start=entry.source;
+    function clipped(value) {
+      if(!(proxy?.sourceScale>1 && proxy.fps>0)) return value;
+      // A whole-file retime has its own frame grid. At 20×/30 fps a
+      // one-second trim maps to .05 s, whose preceding proxy frame is
+      // still outside the edit. Present the first in-trim sample.
+      // Chromium truncates seeks to microseconds. Land just inside the
+      // retained frame rather than on the preceding frame's final tick.
+      return Math.max(value,firstProxySample(start,proxy)+(start>0 ? .00025*proxy.sourceScale : 0));
+    }
+    if(!entry.cycle) return clipped(source);
+    let cycleIndex=Math.floor((source-entry.source)/entry.cycle);
+    let offset=(source-entry.source)%entry.cycle;
+    if(entry.cycleParts) {
+      let index=0;
+      while(index+1<entry.cycleParts.length && offset>=entry.cycleParts[index].sourceDuration) {
+        offset-=entry.cycleParts[index++].sourceDuration;
+      }
+      start=entry.cycleParts[index].start;
+      cycleIndex=cycleIndex*entry.cycleParts.length+index;
+    }
+    if(item && item.cycleIndex!==cycleIndex) {item.targetSet=false;item.cycleIndex=cycleIndex;}
+    return clipped(start+offset);
+  }
+
+  function transport(stage,{tick,changed,previewSource,warmSource,cancelWarm,handoff,getRange,getFps,musicBus,musicError}) {
     const musicOutput=window.createDraftMusic(musicBus,musicError);
     const overlay=document.createElement('div');
     overlay.className='draft-transport-preview';overlay.hidden=true;
@@ -529,7 +568,7 @@
     overlay.append(label);stage.append(overlay);
     let playing=false, media=new Map(), entries=[], active=[], next=0, time=0, end=0, stamp, frame;
     let visual=false, canProxy=false, priming=false;
-    let currentPicture, preloadQueues=[], reverseEntries;
+    let currentPicture, lastFrameTime=0, preloadQueues=[], reverseEntries;
     let cursorTime, cursorReverse=false, preloadTime=-Infinity;
     let shuttleRate=1, shuttling=false;
     function bounds() {
@@ -544,9 +583,15 @@
       return from<start || from>=stop-.001 ? start : from;
     }
     const warmed=new Map();
+    const preload=createTimelinePreload({rateFor:preparedRate,priority:pictureOrder,prepare:warmSource,cancel:cancelWarm,release,seek:seekBeforeCut,
+      decode(entry,source) {
+        const item=createItem(entry,source ?? {url:entry.asset.url});
+        return item;
+      }});
     const textNodes=new Map();
     const failed=new Set();
     function release(item) {
+      if(item.upgrade) release(item.upgrade);
       item.released=true;
       const {node}=item;
       if(item.endFrameCallback!==undefined) node.cancelVideoFrameCallback(item.endFrameCallback);
@@ -583,15 +628,19 @@
       if(visible) changed(false);
     }
     function preparedRate(entry) {
-      return (entry.visual || entry.volume>0) && shouldRetimeVideo(entry.asset,entry.rate) ? entry.rate : 1;
+      return (entry.visual || entry.volume>0) && shouldRetimeVideo(entry.asset,entry.rate,30) ? entry.rate : 1;
     }
-    function createItem(entry) {
+    function pictureOrder(entry) {
+      if(typeof entry.lane!=='string' || !entry.lane.startsWith('picture:')) return 0;
+      const [,row,shot]=entry.lane.split(':');
+      return (100-Number(row))*1000+Number(shot);
+    }
+    function createItem(entry,source) {
       const node=document.createElement(entry.asset.kind==='image'?'img':entry.visual?'video':'audio');
       node.hidden=!entry.visual;
       node.className=entry.layer?'draft-layer':'draft-main';
       if(typeof entry.lane==='string' && entry.lane.startsWith('picture:')) {
-        const [,row,shot]=entry.lane.split(':');
-        node.style.zIndex=String((100-Number(row))*1000+Number(shot));
+        node.style.zIndex=String(pictureOrder(entry));
       }
       if(entry.layer) {
         node.style.zIndex='101000';
@@ -603,20 +652,59 @@
         node.volume=Math.max(0,Math.min(1,entry.volume/100));node.muted=!node.volume;
       }
       const retimeRate=preparedRate(entry);
-      const proxy=previewSource?.(entry.asset,retimeRate,playing);
+      source??=playing ? preload.source(entry) : undefined;
+      const proxy=!source && previewSource?.(entry.asset,retimeRate,playing);
       const item={node,asset:entry.asset,entry:null,targetSet:false,waitingSince:0,mayUseProxy:Boolean(proxy),
         retimeRate,sourceScale:1,preparingSince:playing && proxy && retimeRate>1 ? performance.now() : 0};
-      if (proxy) Promise.resolve(proxy).catch(()=>null).then(source=>{
-        if (item.released || !item.mayUseProxy) return;
-        item.mayUseProxy=Boolean(source);
+      function useSource(source) {
+        if(!fitsProxy(entry,source)) source=undefined;
+        item.source=source;
+        item.mayUseProxy=Boolean(source && source.url!==entry.asset.url);
         item.reduced=Boolean(source?.reduced);
         item.sourceScale=source?.sourceScale ?? 1;
         item.mediaFps=source?.fps;
         item.preparingSince=0;
         node.src=source?.url || entry.asset.url;
+      }
+      if (proxy) Promise.resolve(proxy).catch(()=>null).then(source=>{
+        if (item.released || !item.mayUseProxy) return;
+        useSource(source);
       });
-      else node.src=entry.asset.url;
+      else useSource(source);
       return item;
+    }
+    function seekBeforeCut(entry,item,at=entry.start) {
+      if(item.node.tagName==='IMG') return;
+      const elapsed=Math.max(0,at-(entry.mediaStart ?? entry.start));
+      item.warmElapsed=elapsed;
+      const seek=()=>{
+        if(item.released || item.entry) return;
+        const target=sourceAt(entry,item.warmElapsed,undefined,item.source)/item.sourceScale;
+        if(Math.abs(item.node.currentTime-target)>(item.sourceScale>1 ? .0001 : .001)) item.node.currentTime=target;
+      };
+      if(item.node.readyState>=1) seek();
+      else if(!item.warmSeekPending) {
+        item.warmSeekPending=true;
+        item.node.addEventListener('loadedmetadata',seek,{once:true});
+      }
+    }
+    function playbackItem(entry) {
+      if(!playing || !warmSource || !entry.visual || entry.layer || entry.asset.kind!=='video') return createItem(entry);
+      return createItem(entry,preload.source(entry) ?? {url:entry.asset.url});
+    }
+    function upgradeUpcoming(entry,item) {
+      if(!entry.visual || entry.layer || entry.asset.kind!=='video' || item.mayUseProxy) return;
+      const source=preload.source(entry);
+      if(!source || source.url===item.source?.url || !fitsProxy(entry,source)) return;
+      const replacement=item.upgrade ??= createItem(entry,source);
+      if(replacement.node.error) {
+        preload.invalidate(entry,source);release(replacement);delete item.upgrade;return;
+      }
+      seekBeforeCut(entry,replacement);
+      if(replacement.node.readyState<2 || replacement.node.seeking) return;
+      delete item.upgrade;
+      release(item);
+      warmed.set(entry,replacement);
     }
     function prepareNextMedia(at) {
       for(const [entry,item] of warmed) {
@@ -630,26 +718,54 @@
         if(rewind) queue.index=0;
         while(queue.index<queue.entries.length && queue.entries[queue.index].start<=at) queue.index++;
         const entry=queue.entries[queue.index];
-        if(!entry || warmed.has(entry) || failed.has(entry.asset)) continue;
+        if(!entry || failed.has(entry.asset)) continue;
+        if(warmed.has(entry)) {upgradeUpcoming(entry,warmed.get(entry));continue;}
         const rate=preparedRate(entry), current=media.get(entry.lane);
-        if(entry.start-at>(rate>1 ? 4 : 1) || (current?.asset===entry.asset && current.retimeRate===rate)) continue;
-        const item=createItem(entry);
+        if(entry.start-at>(rate>1 ? 4 : 1)) continue;
+        const previous=current?.entry;
+        if(previous?.asset===entry.asset && previous.rate===entry.rate && !previous.cycle && !previous.loop &&
+          Math.abs(previous.source+(entry.start-(previous.mediaStart ?? previous.start))*previous.rate-entry.source)<.001) continue;
+        const item=preload.take(entry) ?? playbackItem(entry);
         warmed.set(entry,item);
-        if(item.node.tagName!=='IMG' && entry.source>0) {
-          item.node.addEventListener('loadedmetadata',()=>{
-            if(warmed.has(entry)) item.node.currentTime=entry.source/item.sourceScale;
-          },{once:true});
-        }
+        seekBeforeCut(entry,item);
       }
     }
-    function retryOriginal(item) {
+    function retryOriginal(item,entry=item.entry) {
       if (!item.mayUseProxy) return false;
+      if(entry && item.node.error) preload.invalidate(entry,item.source);
       item.mayUseProxy=false;
+      item.source=undefined;
       item.preparingSince=0;item.sourceScale=1;item.reduced=false;item.mediaFps=undefined;
       item.waitingSince=0;
       item.targetSet=false;
       item.node.src=item.asset.url;
       return true;
+    }
+    function useReadyProxy(entry,item,at) {
+      if(!playing || shuttleRate!==1 || item.preparingSince || (item.mayUseProxy && item.source)) return item;
+      const source=preload.source(entry);
+      if(!source || source.url===item.source?.url || !fitsProxy(entry,source)) return item;
+      // An immediately played, cold clip may already be rolling on its original.
+      // Decode the completed proxy beside it and hand off on the same timeline frame.
+      const replacement=item.upgrade ??= createItem(entry,source);
+      const node=replacement.node;
+      if(node.error) {preload.invalidate(entry,source);release(replacement);delete item.upgrade;return item;}
+      if(node.readyState<1 || node.seeking) return item;
+      const elapsed=Math.max(0,at-(entry.mediaStart ?? entry.start));
+      const last=Math.max(0,node.duration-1/(source.fps || 30));
+      const target=Math.min(last,sourceAt(entry,elapsed,undefined,source)/source.sourceScale);
+      const drift=target-node.currentTime;
+      if(drift>.09 || drift<-.12 || (priming && Math.abs(drift)>.02)) {
+        node.currentTime=Math.min(last,target+(priming ? 0 : .05));
+        return item;
+      }
+      if(node.readyState<2 || (!priming && drift<-.01)) return item;
+      handoff.capture();handoff.moveTo(overlay);
+      delete item.upgrade;
+      release(item);
+      overlay.append(node);
+      media.set(entry.lane,replacement);
+      return replacement;
     }
     function protectLastFrame(item,entry,sourceTime) {
       const node=item.node;
@@ -674,7 +790,12 @@
     function render() {
       // Only visit newly crossed boundaries and the currently visible lanes.
       const stop=playing && shuttleRate<0 ? bounds().stop : end;
-      const at=Math.max(0,Math.min(time,stop-1e-6));
+      // The transport may rest on the exclusive end. At that exact boundary
+      // select entries ending here, never a new entry beginning here.
+      const at=Math.min(time,stop);
+      const atStop=at===stop;
+      const started=entry=>atStop ? entry.start<at : entry.start<=at;
+      const remaining=entry=>atStop ? entry.end>=at : entry.end>at;
       const reverse=shuttleRate<0;
       // A forward scrub crosses the same interval boundaries as playback. Rewind
       // the index only when moving against its ordering or switching orderings.
@@ -684,27 +805,23 @@
       cursorTime=at;cursorReverse=reverse;
       if(reverse) {
         reverseEntries ??= [...entries].sort((a,b)=>b.end-a.end);
-        active=active.filter(entry=>entry.start<=at);
-        while(next<reverseEntries.length && reverseEntries[next].end>at) {
+        active=active.filter(started);
+        while(next<reverseEntries.length && remaining(reverseEntries[next])) {
           const entry=reverseEntries[next++];
-          if(!entry.gap && entry.start<=at) active.push(entry);
+          if(!entry.gap && started(entry)) active.push(entry);
         }
       } else {
-        active=active.filter(entry=>entry.end>at);
-        while(next<entries.length && entries[next].start<=at) {
-          const entry=entries[next++];if(!entry.gap && entry.end>at)active.push(entry);
+        active=active.filter(remaining);
+        while(next<entries.length && started(entries[next])) {
+          const entry=entries[next++];if(!entry.gap && remaining(entry))active.push(entry);
         }
       }
       // Sort order mirrors the rendered z-index across independently placed lanes.
-      let picture, pictureOrder=-Infinity;
+      let picture, topOrder=-Infinity;
       for(const entry of active) {
         if(!entry.visual || !entry.asset || entry.layer || failed.has(entry.asset)) continue;
-        let order=0;
-        if(entry.lane.startsWith('picture:')) {
-          const [,row,shot]=entry.lane.split(':');
-          order=(100-Number(row))*1000+Number(shot);
-        }
-        if(order>=pictureOrder) {picture=entry;pictureOrder=order;}
+        const order=pictureOrder(entry);
+        if(order>=topOrder) {picture=entry;topOrder=order;}
       }
       if(picture!==currentPicture) {
         if(picture) {handoff.capture();handoff.moveTo(overlay);}
@@ -725,24 +842,27 @@
         if(failed.has(entry.asset)) continue;
         live.add(entry.lane);
         let item=media.get(entry.lane);
-        if(item?.asset!==entry.asset || item.retimeRate!==preparedRate(entry) || item.node.hidden===entry.visual) {
+        if(item?.asset!==entry.asset || item.retimeRate!==preparedRate(entry) || item.node.hidden===entry.visual ||
+          (item.entry!==entry && warmed.has(entry))) {
           if(item) release(item);
-          item=warmed.get(entry) ?? createItem(entry);
+          item=warmed.get(entry) ?? (playing ? preload.take(entry) : undefined) ?? playbackItem(entry);
           warmed.delete(entry);
           media.set(entry.lane,item);
           overlay.append(item.node);
         }
+        if(entry===picture) item=useReadyProxy(entry,item,at);
         const node=item.node;
         const now=performance.now();
         item.activeSince??=now;
         // At a running cut, keep the original playable if the upcoming cache
         // missed its deadline. A late completion is used on the next playback.
-        if(item.preparingSince && now-item.activeSince>(priming ? 10000 : 100)) retryOriginal(item);
+        if(item.preparingSince && now-item.activeSince>120) retryOriginal(item);
         if(item.preparingSince && now-item.preparingSince>200) preparing=true;
         if(node.tagName!=='IMG' && !item.preparingSince && (node.readyState<2 || node.seeking)) item.waitingSince ||= now;
         else item.waitingSince=0;
         if(node.error || (item.waitingSince && now-item.waitingSince>10000)) {
-          if(retryOriginal(item)) ready=false;
+          if(retryOriginal(item,entry)) ready=false;
+          else if(playing && entry===picture && (preload.preparing(entry) || item.upgrade)) ready=false;
           else failed.add(entry.asset);
           continue;
         }
@@ -767,23 +887,10 @@
         item.edgeFrame=at<mediaStart || at>=mediaEnd;
         // The sub-frame extension shows the nearest edited source frame; it
         // must not play extra original audio or seek beyond the source trim.
-        const elapsed=at>=mediaEnd ? Math.max(0,mediaEnd-mediaStart-1e-7) : Math.max(0,at-mediaStart);
-        let source=entry.source+elapsed*entry.rate;
-        if(entry.loop)source%=entry.asset.duration;
-        if(entry.cycle) {
-          let cycleIndex=Math.floor((source-entry.source)/entry.cycle);
-          let offset=(source-entry.source)%entry.cycle;
-          if (entry.cycleParts) {
-            let index=0;
-            while (index+1<entry.cycleParts.length && offset>=entry.cycleParts[index].sourceDuration) {
-              offset-=entry.cycleParts[index++].sourceDuration;
-            }
-            source=entry.cycleParts[index].start+offset;
-            cycleIndex=cycleIndex*entry.cycleParts.length+index;
-          } else source=entry.source+offset;
-          if(cycleIndex!==item.cycleIndex) item.targetSet=false;
-          item.cycleIndex=cycleIndex;
-        }
+        const sampleTime=entry.visual && !entry.layer && at>=lastFrameTime && entry.start<=lastFrameTime &&
+          (!playing || atStop || item.edgeFrame) ? lastFrameTime : at;
+        const elapsed=sampleTime>=mediaEnd ? Math.max(0,mediaEnd-mediaStart-1e-7) : Math.max(0,sampleTime-mediaStart);
+        let source=sourceAt(entry,elapsed,item,item.source);
         // Outside Chromium's native rate range, sample on the composition
         // clock, allowing one outstanding seek while the other lanes continue playing.
         const effectiveRate=entry.rate*shuttleRate/item.sourceScale;
@@ -822,14 +929,18 @@
         const outOfSync=playing && !priming && node.readyState>=2 && !node.seeking && !frozen &&
           now>=item.nextSync && drift>.20*Math.max(1,rate);
         if(!item.targetSet || outOfSync) {
-          if(drift>(frozen ? 1e-7 : .015))node.currentTime=source;
+          if(drift>(frozen || (!playing && entry.visual) ? 1e-7 : .015))node.currentTime=source;
           // Give a decoder time to present after a seek before correcting again.
           item.nextSync=now+400;
           item.targetSet=true;
         }
         if(entry===picture) {
           protectLastFrame(item,entry,source);
-          if(!item.heldEnd) handoff.revealWhen(node);
+          if(!item.heldEnd) {
+            const earliest=playing && item.sourceScale>1 && item.mediaFps ? Math.min(
+              Math.ceil(entry.asset.duration*item.mediaFps/item.sourceScale-1e-7)-1,Math.floor(source*item.mediaFps+1e-7))/item.mediaFps : undefined;
+            handoff.revealWhen(node,earliest);
+          }
         }
         if(node.readyState<2 || node.seeking) {ready=false;continue;}
       }
@@ -887,15 +998,24 @@
     }
     function setPlan(plan) {
       discardWarm();
-      entries=plan;reverseEntries=undefined;active=[];next=0;cursorTime=undefined;preloadTime=-Infinity;
+      end=plan.reduce((max,entry)=>Math.max(max,entry.end),0);
+      const fps=getFps?.() || 30;
+      lastFrameTime=projectFrameIndex(end,end,fps)/fps;
+      // A sample-accurate voice or music tail may outlast the picture within
+      // the very same output frame. Keep only pictures covering that frame,
+      // and stop their embedded sound at the actual edit.
+      const pictureEnd=plan.reduce((max,entry)=>entry.visual && entry.asset && !entry.layer ? Math.max(max,entry.end) : max,0);
+      entries=pictureEnd>lastFrameTime && pictureEnd<end ? plan.map(entry=>
+        entry.visual && entry.asset && !entry.layer && entry.start<=lastFrameTime && entry.end===pictureEnd
+          ? {...entry,end,mediaEnd:entry.mediaEnd ?? entry.end} : entry) : plan;
+      reverseEntries=undefined;active=[];next=0;cursorTime=undefined;preloadTime=-Infinity;
       // Preload the next picture and independently timed sounds before a cut.
       preloadQueues=[
-        plan.filter(entry=>entry.asset && entry.visual && !entry.layer),
+        entries.filter(entry=>entry.asset && entry.visual && !entry.layer),
         plan.filter(entry=>entry.asset?.kind==='video' && !entry.visual && entry.volume>0 && !entry.layer),
         plan.filter(entry=>entry.lane==='voice'),
         plan.filter(entry=>entry.lane==='music' && !entry.smartMusic),
       ].filter(entries=>entries.length).map(entries=>({entries,index:0}));
-      end=entries.reduce((max,entry)=>Math.max(max,entry.end),0);
       visual=entries.some(entry=>entry.visual);
       canProxy=entries.some(({asset})=>asset?.kind==='video' && !asset.alpha && Math.max(asset.width,asset.height)>480);
     }
@@ -983,9 +1103,11 @@
       handoff.capture();handoff.moveTo(stage.querySelector('.player-picture'));
       halt();
     }
-    return {toggle,shuttle,pause,updatePlan,scrub,seek,state,stop:()=>halt(),stopForScrub,playing:()=>playing};
+    return {toggle,shuttle,pause,updatePlan,scrub,seek,state,stop:()=>halt(),stopForScrub,playing:()=>playing,
+      preloadPlan:(plan,at)=>preload.update(plan,at,!playing),preloadAt:at=>preload.position(at,!playing),
+      clearPreload:()=>{discardWarm();preload.clear();}};
   }
-  const api={chosen,timing,narrationTimeline,makePlan,transport};
+  const api={chosen,timing,narrationTimeline,makePlan,sourceAt,transport};
   if(typeof module==='object' && module.exports) module.exports=api;
   else window.draftTimeline=api;
 })();

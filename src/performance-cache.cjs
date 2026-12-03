@@ -43,7 +43,7 @@ function createPerformanceCache(directory, {inspect,thumbnail,encode,supportsHdr
   let metadataEpoch=0;
   const lifetime = new AbortController();
   const musicReads = require('./waveform-cache.cjs').createWaveformCache();
-  let activeEncode, queuedPreview, queuedWarm, sequence = 0;
+  let activeEncode, queuedPreview, queuedTimeline, queuedWarm, sequence = 0, timelineEpoch=0;
   function serializeChange(fn) {
     const update = writes.then(fn);
     writes = update.catch(() => {});
@@ -89,26 +89,43 @@ function createPerformanceCache(directory, {inspect,thumbnail,encode,supportsHdr
     proxyScope.abort();
     proxyScope=new AbortController();
     queuedPreview?.resolve(null);
+    queuedTimeline?.resolve(null);
     queuedWarm?.resolve(null);
-    queuedPreview = queuedWarm = undefined;
+    queuedPreview = queuedTimeline = queuedWarm = undefined;
     return activeEncode?.promise.catch(() => {});
   }
   function startEncode(task) {
     activeEncode = task;
-    task.encode().then(task.resolve, task.reject).finally(() => {
+    task.encode(task.controller?.signal).then(task.resolve, task.reject).finally(() => {
       activeEncode = undefined;
-      const next = queuedPreview ?? queuedWarm;
+      const next = queuedPreview ?? queuedTimeline ?? queuedWarm;
       if (next === queuedPreview) queuedPreview = undefined;
+      else if (next === queuedTimeline) queuedTimeline = undefined;
       else queuedWarm = undefined;
       if (next) startEncode(next);
     });
   }
   function queueEncode(file, encode, background, order) {
-    const existing = [activeEncode, queuedPreview, queuedWarm].find(task => task?.file === file);
-    if (existing) return existing.promise;
-    const task = { file, encode, order, ...Promise.withResolvers() };
+    const existing = [activeEncode, queuedPreview, queuedTimeline, queuedWarm].find(task => task?.file === file && !task.controller?.signal.aborted);
+    if (existing) {
+      if(!background) {
+        existing.foreground=true;
+        if(existing===queuedTimeline || existing===queuedWarm) {
+          if(existing===queuedWarm) queuedWarm=undefined;
+          else queuedTimeline=undefined;
+          queuedPreview?.resolve(null);
+          queuedPreview=existing;
+        }
+      }
+      return existing.promise;
+    }
+    const controller=background==='timeline' ? new AbortController() : undefined;
+    const task = { file, encode, order, controller, ...Promise.withResolvers() };
     if (!activeEncode) startEncode(task);
-    else if (background) {
+    else if (background==='timeline') {
+      queuedTimeline?.resolve(null);
+      queuedTimeline = task;
+    } else if (background) {
       queuedWarm?.resolve(null);
       queuedWarm = task;
     } else if (queuedPreview && queuedPreview.order > order) task.resolve(null);
@@ -117,6 +134,13 @@ function createPerformanceCache(directory, {inspect,thumbnail,encode,supportsHdr
       queuedPreview = task;
     }
     return task.promise;
+  }
+  function cancelTimeline() {
+    timelineEpoch++;
+    if(queuedTimeline && !queuedTimeline.foreground) {
+      queuedTimeline.resolve(null);queuedTimeline=undefined;
+    }
+    if(!activeEncode?.foreground) activeEncode?.controller?.abort();
   }
   async function inspectCached(file,kind,{signal}={}) {
     signal?.throwIfAborted();
@@ -185,25 +209,26 @@ function createPerformanceCache(directory, {inspect,thumbnail,encode,supportsHdr
     return posterBytes;
   }
   async function proxy(asset, {readyOnly=false,background=false,retime,fps=retime?.fps ?? 30,original=retime?.original ?? false}={}) {
-    const order = ++sequence;
+    const order = ++sequence, epoch=timelineEpoch;
     await writes;
     const sourceEdge=Math.max(asset.width,asset.height);
     const edge=original ? sourceEdge : {smart:640,smooth:480,quality:1280}[state.optimization];
-    if(closing || (background && warmScope.signal.aborted) || asset.kind!=='video' || asset.alpha) return null;
+    if(closing || (background===true && warmScope.signal.aborted) || asset.kind!=='video' || asset.alpha) return null;
     if (![24,25,30,60].includes(fps) || typeof original !== 'boolean') return null;
     if (retime) {
-      if (typeof retime.original !== 'boolean' || !Number.isFinite(retime.rate) || retime.rate < 4 || retime.rate > 16
+      if (typeof retime.original !== 'boolean' || !Number.isFinite(retime.rate) || retime.rate < 4 || retime.rate > 30
         || ![24,25,30,60].includes(retime.fps) || !(asset.duration / retime.rate >= 1/retime.fps)) return null;
     } else if (!asset.hdr && !asset.vfr && sourceEdge<=edge) return null;
-    const dir=state.location, signal=proxyScope.signal;
+    const dir=state.location, proxySignal=proxyScope.signal;
     const outputEdge=Math.min(sourceEdge,edge);
     const hdrMode=asset.hdr && (state.hdrMode==='preserve' || !await supportsHdrToneMap()) ? 'preserve' : 'sdr';
     const variant=['proxy-v2',outputEdge,fps,hdrMode,retime?.rate,original];
     const key=await fingerprint(asset.path,variant), file=path.join(dir,'jj-'+key+'.mp4');
     const cached = (await fs.stat(file).catch(()=>null))?.size;
-    if (closing || signal.aborted) return null;
+    if (closing || proxySignal.aborted || (background==='timeline' && epoch!==timelineEpoch)) return null;
     if (cached || readyOnly) return cached ? file : null;
-    return queueEncode(file,async()=>{
+    return queueEncode(file,async(taskSignal)=>{
+      const signal=taskSignal ? AbortSignal.any([proxySignal,taskSignal]) : proxySignal;
       signal.throwIfAborted();
       if((await fs.stat(file).catch(()=>null))?.size) return file;
       await fs.mkdir(dir,{recursive:true});
@@ -261,6 +286,6 @@ function createPerformanceCache(directory, {inspect,thumbnail,encode,supportsHdr
     return true;
   }
   function close() { closing=true;musicReads.reset();lifetime.abort();warmScope.abort();void resetProxies(); }
-  return {view,settledSettings,change,clear,inspectCached,musicLoudness,resetMusicReads:musicReads.reset,poster,proxy,preload,close,get settings(){return {...state};}};
+  return {view,settledSettings,change,clear,inspectCached,musicLoudness,resetMusicReads:musicReads.reset,poster,proxy,preload,cancelTimeline,close,get settings(){return {...state};}};
 }
 module.exports={createPerformanceCache,readPerformance};

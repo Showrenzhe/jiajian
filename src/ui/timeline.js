@@ -114,10 +114,36 @@ window.mountEditTimeline = function (host, ctx) {
   }
   const draftTransport=window.draftTimeline.transport(document.querySelector('.preview-stage'),{
     musicBus:ctx.musicBus, musicError:()=>ctx.playbackStatus(window.editorMessages.musicMix.playbackFailed),
-    previewSource:ctx.previewSource, handoff:ctx.previewHandoff, getRange:()=>editControls.range(),
-    tick:(time)=>{playTime=time;syncCursor();ctx.draftTick?.();}, changed:(playing)=>ctx.draftPlaybackChanged?.(playing),
+    previewSource:ctx.previewSource, warmSource:ctx.warmSource, cancelWarm:ctx.cancelWarm, handoff:ctx.previewHandoff, getRange:()=>editControls.range(), getFps:()=>lastState?.fps || 30,
+    tick:(time)=>{playTime=time;syncCursor();ctx.draftTick?.();},
+    changed:playing=>{ctx.draftPlaybackChanged?.(playing);if(!playing) movePreload();},
   });
   let confirmedDraftSpeed, choosingDraftSpeed=false;
+  let preloadJob,preloadPositionTimer,preloadFormat;
+  function schedulePreload() {
+    if(preloadJob!==undefined) return;
+    preloadJob=requestIdleCallback(()=>{
+      preloadJob=undefined;
+      if(!ctx.inEditor()) return;
+      const format=ctx.previewFormat();
+      if(format!==preloadFormat) draftTransport.clearPreload();
+      preloadFormat=format;
+      draftTransport.preloadPlan(draftPlan(),playTime);
+    },{timeout:180});
+  }
+  function resetPreload(rebuild=true) {
+    if(preloadJob!==undefined) cancelIdleCallback(preloadJob);
+    preloadJob=undefined;
+    clearTimeout(preloadPositionTimer);
+    draftTransport.clearPreload();
+    if(rebuild) schedulePreload();
+  }
+  function movePreload() {
+    clearTimeout(preloadPositionTimer);
+    preloadPositionTimer=setTimeout(()=>{
+      if(ctx.inEditor()) draftTransport.preloadAt(playTime);
+    },80);
+  }
   function draftPlan(report,pauseJobs,mapPictureEdits=false) {
     const state=ctx.state(), focus=focusClip ?? state.selected;
     if(confirmedDraftSpeed && confirmedDraftSpeed.key===lastKey && confirmedDraftSpeed.focus===focus
@@ -1922,6 +1948,7 @@ window.mountEditTimeline = function (host, ctx) {
     pastePosition=positionAt(playTime);
     syncCursor(scroll);
     draftTransport.scrub(draftPlan,playTime);
+    movePreload();
   }
   function frameScrub() {
     scrubFrame=undefined;
@@ -2026,12 +2053,14 @@ window.mountEditTimeline = function (host, ctx) {
   },true);
   window.addEventListener('blur',()=>{gesturePointers.clear();scheduleNarrationRefresh();});
   function refreshMeasuredNarration() {
+    schedulePreload();
     narrationRefreshPending=true;
     scheduleNarrationRefresh();
   }
   function refresh(key,keepDraftPlayback=false) {
     if(!keepDraftPlayback && key!==undefined && lastKey!==undefined && key!==lastKey) draftTransport.stop();
     if(key!==undefined && key===lastKey) return;
+    if(key!==undefined) schedulePreload();
     cancelAnimationFrame(zoomFrame);zoomFrame=undefined;
     cachedDraftDuration=undefined;
     if (key!==undefined) lastKey=key;
@@ -2787,6 +2816,7 @@ window.mountEditTimeline = function (host, ctx) {
     pastePosition=positionAt(playTime);
     syncCursor();
     draftTransport.scrub(draftPlan,playTime);
+    movePreload();
   }
 
   function selectAtPlayhead(clip,shot,index) {
@@ -2983,6 +3013,7 @@ window.mountEditTimeline = function (host, ctx) {
   }
 
   function selectClip(clip) {
+    schedulePreload();
     cachedDraftDuration=undefined;
     draftTransport.stop();
     if(!lastState || host.hidden) return;
@@ -3004,6 +3035,7 @@ window.mountEditTimeline = function (host, ctx) {
     if(lastState.selected!==clip && (clip?.videoSubtitles || lastState.selected?.videoSubtitles)) refresh();
   }
   function refreshMonitoring(videoVisibility=false) {
+    schedulePreload();
     if(draftTransport.state()) draftTransport.updatePlan(draftPlan());
     else if(videoVisibility) draftTransport.scrub(draftPlan,playTime);
   }
@@ -3015,14 +3047,14 @@ window.mountEditTimeline = function (host, ctx) {
     node.focus({preventScroll:true});
     revealCandidateLane(node);
   }
-  return {editControls,seekEditorTime,runPieceEdit,canPieceEdit,restorePieceFocus,capturePieceFocus,
+  return {editControls,resetPreload,seekEditorTime,runPieceEdit,canPieceEdit,restorePieceFocus,capturePieceFocus,
     get selectedCandidates(){return [...selection.keys()].filter(key=>candidateNodes.has(key));},
     get hasSelectedPiece(){return Boolean(pieceSelection && selection.size===1 && candidateSlots.get(selection.single())?.clip===pieceSelection.clip);},
     refresh,refreshMeasuredNarration,refreshMonitoring,syncPlayer,selectClip,addCandidateLayer,toggleCandidateMute,insertBesideCandidate,focusCandidate,locateMaterial,editCaptions,openCardMatchMenu,openCandidateActions,materialVideoDrop,showLibraryLane,clearLibraryLane,previewLibrarySlot,removeSelected:selection.removeSelection,clearSelection:selection.clear,get selectionCount(){return selection.size;},
     get selectedShot(){return candidateSlots.get(selection.single())?.shot;},
     get selectedCandidate(){return candidateSlots.get(selection.single())?.clip;},textSettings:()=>textSettings(ctx.state()),
     toggleDraftPlayback,
-    seekDraft:draftTransport.seek,draftState:draftTransport.state,
+    seekDraft:(time,reload)=>{draftTransport.seek(time,reload);movePreload();},draftState:draftTransport.state,
     stopDraftPlayback:()=>{cancelNarrationPlayback();draftTransport.stop();},isDraftPlaying:draftTransport.playing,
     canPlayDraft:()=>draftDuration()>0,draftDuration,get playheadTime(){return playTime;},
     zoom,zoomFromCards(level) {
@@ -3041,6 +3073,7 @@ window.mountEditTimeline = function (host, ctx) {
     },
     fold(expanded){folded.clear();for(const node of host.querySelectorAll('[data-lane-key]')) setFold(node,node.dataset.laneKey,!expanded);ctx.scroll();},
     reset(newProject=false) {
+      if(newProject) resetPreload();
       dismissSnap();
       finishCandidateDrag(false);
       pastePosition=undefined;

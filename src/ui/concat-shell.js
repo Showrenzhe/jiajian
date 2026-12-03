@@ -10,8 +10,8 @@
   const item = (title, target, key = '', studio = false) => ({ title, target, key, studio });
   const studioItem = (title, target, key) => item(title, target, key, true);
   const fileItems = [
-    item('新建剪辑', 'home-create'), item('打开工程…', 'home-open-project'), studioItem('保存工程…', 'save-project'),
-    studioItem('保存草稿', 'quick-save', 'Ctrl+S'), null, studioItem('导入素材…', 'material-import-files'),
+    item('新建剪辑', 'home-create'), item('打开工程…', 'home-open-project'), studioItem('保存工程', 'quick-save'),
+    studioItem('工程另存为…', 'save-project'), null, studioItem('导入素材…', 'material-import-files'),
     studioItem('生成组合预览', 'prepare-preview'), studioItem('预览与导出…', 'studio-export'), null, item('返回首页', 'title-home'),
   ];
   const groups = {
@@ -64,9 +64,10 @@
       if (choice.target) button.dataset.command = choice.target;
       button.textContent = choice.title;
       button.disabled = (choice.studio && !isStudio()) || !control || control.disabled;
-      if (choice.key) {
+      const shortcut = choice.target === 'quick-save' ? window.cutShortcuts.labelFor('quick-save') : choice.key;
+      if (shortcut) {
         const kbd = document.createElement('kbd');
-        kbd.textContent = choice.key;
+        kbd.textContent = shortcut;
         button.append(kbd);
       }
       button.addEventListener('click', () => {

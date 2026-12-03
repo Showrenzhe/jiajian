@@ -52,7 +52,7 @@ const fontFiles = new Map([
 const scheme = 'sd-workbench';
 const page = `${scheme}://app/index.html`;
 const uiFiles = new Set(['/export-formats.js', '/export-settings.js', '/index.html', '/app.js', '/styles.css', '/dialog-focus.js', '/creative-service.js', '/script-workspace.js', '/script-workspace.css',
-  '/editor-text.js', '/text-presets.js', '/bundled-caption-fonts.js', '/caption-inspector.js', '/startup-project-settings.js', '/caption-layout.js', '/caption-inspector.css', '/audio-tools.js', '/waveform.js', '/narration-trim.js', '/music-mix.js', '/draft-music.js', '/batch-variations.js', '/voice-alignment.js', '/draft-transport.js',
+  '/editor-text.js', '/text-presets.js', '/bundled-caption-fonts.js', '/caption-inspector.js', '/startup-project-settings.js', '/caption-layout.js', '/caption-inspector.css', '/audio-tools.js', '/waveform.js', '/narration-trim.js', '/music-mix.js', '/draft-music.js', '/batch-variations.js', '/voice-alignment.js', '/timeline-preload.js', '/draft-transport.js',
   '/track-organizer.js', '/cover-editor.js', '/visual-editor.js', '/batch-edit.js',
   '/concat-shell.js', '/concat-shell.css', '/concat-workflow.js', '/concat-workflow.css', '/timeline-pieces.js', '/timeline-pieces.css',
   '/editor-controls.js', '/material-library-view.js', '/timeline-packaging-state.js', '/timeline.js', '/timeline-edit-controls.js', '/timeline-selection.js', '/timeline.css', '/cut-filmstrip.js', '/cut-picture-view.js', '/video-cut-timeline.js', '/cut-track.js', '/cut-track.css', '/layer-motion.js', '/layer-motion.css', '/subprojects.js',
@@ -477,18 +477,21 @@ async function launchDesktop({
   }
   const trackProxies = new Map();
   let proxyGeneration = 0;
+  let warmTrackGeneration=0;
+  function cancelTrackPreload() {warmTrackGeneration++;performanceCache.cancelTimeline();}
   function clearTrackProxies() { proxyGeneration++; trackProxies.clear(); }
 
-  async function trackProxyUrl(id, {readyOnly=false, retime, fps, original}={}) {
+  async function trackProxyUrl(id, {readyOnly=false, background=false, retime, fps, original}={}) {
     const asset = catalog.get(id);
     if (asset?.kind !== 'video') return null;
+    const warmGeneration=warmTrackGeneration;
     await performanceCache.settledSettings();
     const generation = proxyGeneration;
     try {
       const record = folderAssetOrigins.get(asset);
       if (record) await checkedMaterialPath(record);
-      if (generation !== proxyGeneration) return null;
-      const file = await performanceCache.proxy(asset,{readyOnly,retime,fps,original});
+      if (generation !== proxyGeneration || (background==='timeline' && warmGeneration!==warmTrackGeneration)) return null;
+      const file = await performanceCache.proxy(asset,{readyOnly,background,retime,fps,original});
       if (!file || generation !== proxyGeneration || catalog.get(id) !== asset) return null;
       const key = id + '/' + path.basename(file, '.mp4');
       trackProxies.set(key,{file});
@@ -738,6 +741,9 @@ async function launchDesktop({
     setImmediate(() => { if (!win.isDestroyed()) win.close(); });
   }
 
+  let quitRequested = false;
+  const beforeQuit = event => { quitRequested = !event.defaultPrevented; };
+  app.on('before-quit', beforeQuit);
   win.on('close', (event) => {
     if (updateLocked && !draftCloseAllowed) {
       event.preventDefault();
@@ -753,7 +759,7 @@ async function launchDesktop({
       if (choice === 1) {
         closing = true;
         job.abort();
-      }
+      } else quitRequested = false;
       return;
     }
     if (draftCloseAllowed || !draftCloseReady || win.webContents.isDestroyed()) return;
@@ -764,6 +770,7 @@ async function launchDesktop({
       if (win.isDestroyed() || draftCloseRequest?.token !== token) return;
       clearDraftClose();
       closing = false;
+      quitRequested = false;
       if (!show || typeof dialogs.showMessageBoxSync !== 'function') return;
       const choice = dialogs.showMessageBoxSync(win, {
         type: 'warning', title: '草稿保存未完成', message: '尚未收到草稿保存结果。直接退出可能丢失最近的更改。',
@@ -772,9 +779,10 @@ async function launchDesktop({
       if (choice === 1) closeAfterDraft();
     }, 15000);
     draftCloseRequest = { token, timer };
-    win.webContents.send('workbench:before-draft-close', token);
+    win.webContents.send('workbench:before-draft-close', token, closing || quitRequested ? 'quit' : 'window');
   });
   win.once('closed', () => {
+    app.off('before-quit', beforeQuit);
     app.off('child-process-gone', onChildExit);
     draftCloseRequest?.finishUpdate?.(false);
     clearDraftClose();
@@ -942,6 +950,9 @@ async function launchDesktop({
   handle('workbench:narration-pauses', narrationPauses);
   handle('workbench:track-proxy', ({id,fps,original}) => trackProxyUrl(id,{fps,original}));
   handle('workbench:retimed-preview', ({id,options}) => options ? trackProxyUrl(id,{retime:options}) : null);
+  handle('workbench:warm-track-preview', ({id,fps,original,rate}) =>
+    trackProxyUrl(id,{background:'timeline',fps,original,retime:rate===1 ? undefined : {rate,fps,original}}));
+  handle('workbench:cancel-track-preload',cancelTrackPreload);
   handle('workbench:playback-proxy', async ({id,fps}) => {
     await performanceCache.settledSettings();
     const generation = proxyGeneration;
@@ -1011,8 +1022,11 @@ async function launchDesktop({
       return true;
     }
     clearDraftClose();
-    if (value.ok) closeAfterDraft();
-    else closing = false;
+    if (value.ok && (!value.returnedHome || quitRequested || closing)) closeAfterDraft();
+    else {
+      closing = false;
+      quitRequested = false;
+    }
     return true;
   });
   handle('workbench:browse-material-folder', browseMaterialFolder);
@@ -1405,7 +1419,7 @@ async function launchDesktop({
   });
 
   handle('workbench:quick-save-project', async ({ token, config }) => {
-    if (!boundProject || token !== boundProject.token) throw new Error('当前工程文件已切换，请重新打开或使用“保存工程”。');
+    if (!boundProject || token !== boundProject.token) throw new Error('当前工程文件已切换，请重新打开或使用“工程另存为”。');
     if (job || pickerOpen) throw new Error('请先完成当前操作。');
     pickerOpen = true;
     try {
