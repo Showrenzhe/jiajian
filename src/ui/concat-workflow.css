@@ -70,7 +70,7 @@
 
 #editor-workspace[data-under-export] {visibility:hidden;}
 #concat-export {contain:layout paint style;}
-#concat-export #preview-batch-list.virtual {contain:strict;overscroll-behavior:contain;scrollbar-gutter:stable;will-change:scroll-position;}
+#concat-export #preview-batch-list.virtual {contain:strict;overscroll-behavior:contain;scrollbar-gutter:stable;background:var(--surface);will-change:transform;}
 #concat-export #preview-batch-list.virtual .batch-entry {contain:layout paint style;}
 
 .monitor-navigation:not([data-compact]) {transform:translate(27px,-1px);}

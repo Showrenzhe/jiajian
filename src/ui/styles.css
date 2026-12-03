@@ -571,8 +571,10 @@ progress { display: block; width: 100%; margin: 6px 0; }
   button:disabled { opacity: 1; color: GrayText; }
 }
 
-#preview-batch-list.virtual { display: block; height: 350px; overflow-anchor: none; }
-#preview-batch-list.virtual .batch-entry { box-sizing: border-box; height: calc(var(--batch-row) - 4px); margin-bottom: 4px; overflow: hidden; }
+#preview-batch-list.virtual { position: relative; display: block; height: 350px; overflow-anchor: none; }
+/* Keep the scroll extent and retained rows stationary as either end of the window changes. */
+#preview-batch-list.virtual::before { content: ''; display: block; height: var(--batch-height); }
+#preview-batch-list.virtual .batch-entry { position: absolute; inset-inline: 0; box-sizing: border-box; height: calc(var(--batch-row) - 4px); overflow: hidden; }
 #preview-batch-list.virtual .batch-clips { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 #montage-steps { display:flex; flex-wrap:wrap; gap:2px 6px; list-style:none; margin:0; padding:0; color:var(--muted); font-size:11px; }
 #montage-steps[hidden] { display:none; }

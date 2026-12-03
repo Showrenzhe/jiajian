@@ -4171,7 +4171,9 @@ function discardPreviewBatch() {
   const batchPanel = $('#preview-batch');
   const returnFocus = document.activeElement === batchTab || batchPanel.contains(document.activeElement);
   previewBatch = undefined;
-  $('#preview-batch-list').replaceChildren();
+  const list = $('#preview-batch-list');
+  list.replaceChildren();
+  list.classList.remove('virtual');
   batchTab.disabled = true;
   activateTimelineTab($('#timeline-tracks-tab'), returnFocus);
 }
@@ -4280,11 +4282,6 @@ function createPreviewRow(entry) {
 
 const batchList = $('#preview-batch-list');
 const virtualRowHeight = 144;
-const previewSpacers = Array.from({length:2},()=>{
-  const spacer=document.createElement('li');
-  spacer.setAttribute('aria-hidden','true');
-  return spacer;
-});
 function rebuildPreviewList() {
   const batch = previewBatch;
   const sort = $('#batch-sort').value;
@@ -4293,6 +4290,7 @@ function rebuildPreviewList() {
   batch.virtual = batch.filtered.length>50;
   batchList.classList.toggle('virtual',batch.virtual);
   batchList.style.setProperty('--batch-row',virtualRowHeight+'px');
+  batchList.style.setProperty('--batch-height',batch.filtered.length*virtualRowHeight+'px');
   batch.range = null;
   drawPreviewWindow();
 }
@@ -4311,23 +4309,22 @@ function drawPreviewWindow() {
   const focusIndex = focused?.closest('.batch-entry')?.dataset.index;
   const focusType = focused?.classList.contains('batch-select') ? '.batch-select' : '.preview-composition';
   const mounted=new Map([...batchList.querySelectorAll('.batch-entry')].map(row=>[Number(row.dataset.index),row]));
+  const size=String(batch.filtered.length);
   const rows=batch.filtered.slice(start,end).map((entry,offset)=>{
     const row=mounted.get(entry.index) ?? createPreviewRow(entry);
-    row.setAttribute('aria-posinset',String(start+offset+1));
-    row.setAttribute('aria-setsize',String(batch.filtered.length));
+    mounted.delete(entry.index);
+    const position=start+offset;
+    const rank=String(position+1);
+    if(row.getAttribute('aria-posinset')!==rank) row.setAttribute('aria-posinset',rank);
+    if(row.getAttribute('aria-setsize')!==size) row.setAttribute('aria-setsize',size);
+    if(batch.virtual) {
+      const top=position*virtualRowHeight+'px';
+      if(row.style.top!==top) row.style.top=top;
+    }
     return row;
   });
-  const windowNodes=rows;
-  if(batch.virtual) {
-    const [before,after]=previewSpacers;
-    before.style.height=start*virtualRowHeight+'px';
-    after.style.height=(batch.filtered.length-end)*virtualRowHeight+'px';
-    windowNodes.unshift(before);
-    windowNodes.push(after);
-  }
-  const keep=new Set(windowNodes);
-  for(const child of [...batchList.children]) if(!keep.has(child)) child.remove();
-  for(const [i,node] of windowNodes.entries()) {
+  for(const row of mounted.values()) row.remove();
+  for(const [i,node] of rows.entries()) {
     const current=batchList.children[i];
     if(current!==node) batchList.insertBefore(node,current ?? null);
   }

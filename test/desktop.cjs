@@ -1104,7 +1104,8 @@ async function run() {
   await waitFor('document.querySelectorAll("#shots .asset").length === 3', '再次拖入同一分镜应新增一个候选片段');
   await navigate(`${material(files.blue)} ~ .material-quick-add`);
   await waitFor('!document.querySelector("#material-add-dialog").open && document.querySelectorAll("#shots .shot").length === 1 && document.querySelectorAll("#shots .asset").length === 4', '快捷添加应直接加入当前选中分镜');
-  await clickVisible(win.webContents, material(files.blue), 'right');
+  // In a narrow material pane the multi-select checkbox can cover the center of the card.
+  await clickVisible(win.webContents, material(files.blue) + ' .material-thumbnail', 'right');
   await navigate('#material-context-target');
   await waitFor('document.querySelector("#material-add-dialog").open && document.querySelector("#material-add-target").options.length === 2', '素材右键应允许选择新建或已有分镜');
   await navigate('#material-add-cancel');

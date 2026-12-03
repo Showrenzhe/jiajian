@@ -198,6 +198,12 @@
   z-index: 100;
   user-select: none;
 }
+/* Keep the resizing library and monitor in separate compositor layers from the
+   timeline, so each pointer update need not regroup hundreds of clip headers. */
+#editor-workspace:is(:has(> .workspace-resize-cursor:not([hidden])), .panel-layout-dragging:not([data-moving-pane]))
+  :is(#materials-pane, #player-pane) {
+  will-change: transform;
+}
 .app-frame[data-mode="montage"] :is(.editor, .sidebar) { display: contents; }
 .app-frame[data-mode="montage"] :focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 2px; }
 
