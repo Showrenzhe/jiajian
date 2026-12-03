@@ -1,5 +1,8 @@
 'use strict';
 
+const { clickStudioCommand, followSystemTheme } = require('./desktop-input.cjs');
+
+
 const assert = require('node:assert/strict');
 const { randomUUID } = require('node:crypto');
 const fs = require('node:fs/promises');
@@ -70,6 +73,7 @@ async function run() {
   const wc = win.webContents;
   wc.setBackgroundThrottling(false);
   wc.debugger.attach();
+  await followSystemTheme(wc);
   const read = expr => wc.executeJavaScript(expr, true);
   const node = selector => 'document.querySelector(' + JSON.stringify(selector) + ')';
   const menu = label => 'Array.from(document.querySelectorAll(".sequence-dialog[open] button")).find(b => b.textContent.trim() === ' + JSON.stringify(label) + ')';
@@ -146,12 +150,12 @@ async function run() {
   try {
     await click(node('#home-open-project'));
     await verifyLegacyPlayback('旧版手动工程');
-    await click(node('#title-home'));
+    await clickStudioCommand('file','title-home',selector=>click(node(selector)));
     const localCard = node('.draft-open[title="旧版本地草稿"]');
     await wait(localCard + '?.checkVisibility()', '首页应列出旧版本地草稿');
     await click(localCard);
     await verifyLegacyPlayback('旧版本地草稿');
-    await click(node('#open-project'));
+    await clickStudioCommand('file','home-open-project',selector=>click(node(selector)));
     await verify(before, '应打开三个分镜和五个候选');
     const setTrackView=view=>read('(()=>{const field='+node('#timeline-view')+';field.value='+JSON.stringify(view)+';field.dispatchEvent(new Event("change"))})()');
     await setTrackView('cards');
@@ -207,13 +211,13 @@ async function run() {
     await verify(before, '一次撤销应恢复全工程');
     await click(node('#track-redo'));
     await verify(all, '重做应恢复两镜匹配');
-    await click(node('#save-project'));
+    await clickStudioCommand('file','save-project',selector=>click(node(selector)));
     await wait(node('#notice') + '.textContent.includes("工程已保存")', '应保存匹配工程');
     const { config } = await loadProject(saved);
     assert.deepEqual(config.shots.map(shot => shot.map(clip => clip.end - clip.start)), before, '保留完整的画面区间');
     assert.deepEqual(config.shots.map(shot => shot.map(clip => clip.speed ?? 1)), [[4, 3], [2, 1.25], [1]]);
     assert.deepEqual(config.shots.map(shot => shot.map(clip => clip.matchedDuration)), [[1, 1], [2, 2], [undefined]]);
-    await click(node('#open-project'));
+    await clickStudioCommand('file','home-open-project',selector=>click(node(selector)));
     await wait(node('#notice') + '.textContent.includes("已打开工程")', '从磁盘打开匹配工程');
     await verify(all, '草稿重开应显示匹配后时长');
     assert.deepEqual(opens, []);

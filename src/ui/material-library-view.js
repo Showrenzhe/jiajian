@@ -128,13 +128,15 @@ function renderMaterials() {
   const folders = visibleLibraryFolders();
   const matches = ({ name }) => name.toLocaleLowerCase().includes(query);
   const availableFiles = files.filter((item)=>!excluded.has(item.sourceKey ?? item.clip?.asset.sourceKey));
-  const visibleFiles = availableFiles.filter(matches);
+  const kind = $('#materials-pane').dataset.kind || 'all';
+  const filtered = Boolean(query) || kind !== 'all';
+  const visibleFiles = availableFiles.filter(item => matches(item) && (kind === 'all' || item.kind === kind));
   const visibleFolders = folders.filter((entry) => !excluded.has(entry.sourceKey) && matches(entry));
   const folderCount = visibleFolders.length ? ` · ${visibleFolders.length} 个文件夹` : '';
-  $('#material-status').textContent = (query ? `${visibleFiles.length} / ${availableFiles.length} 个素材` : `${availableFiles.length} 个素材`) + folderCount;
+  $('#material-status').textContent = (filtered ? `${visibleFiles.length} / ${availableFiles.length} 个素材` : `${availableFiles.length} 个素材`) + folderCount;
   $('#material-empty').hidden = visibleFiles.length > 0 || visibleFolders.length > 0;
-  $('#material-empty-title').textContent = query ? '没有匹配的素材' : folder ? '这个文件夹没有可用素材' : '暂无素材';
-  $('#material-empty-hint').textContent = query ? '试试搜索其他文件名。' : folder
+  $('#material-empty-title').textContent = filtered ? '没有匹配的素材' : folder ? '这个文件夹没有可用素材' : '暂无素材';
+  $('#material-empty-hint').textContent = filtered ? '试试其他分类或文件名。' : folder
     ? '请选择包含视频或图片的文件夹。' : '从本机或局域网共享文件夹拖入视频、图片、音频或文件夹。';
   renderMaterialFolders(folder, visibleFolders);
   const previous = new Map([...materialList.children].map((row) => [row.firstElementChild.dataset.materialId, row]));
@@ -190,6 +192,8 @@ function renderMaterials() {
     updateMaterialUsage(button, used);
     button.addEventListener('click', (event) => {
       const item = materialItems.get(button);
+      if (event.shiftKey && !missing) { selectVisibleMaterials(button); return; }
+      materialSelectionAnchor=id;
       if (missing && !event.ctrlKey && !event.metaKey) {
         const box=$('#missing-materials'); box.open=true; box.querySelector('summary').focus();
       } else if (event.ctrlKey || event.metaKey) selectMaterial(item, !selectedMaterials.has(id));
@@ -228,7 +232,7 @@ function renderMaterials() {
     add.disabled = !canPlace;
     add.title = '添加到分镜';
     add.setAttribute('aria-label', `添加 ${fileName} 到分镜`);
-    add.addEventListener('click', () => chooseMaterialTarget([materialItems.get(button)]));
+    add.addEventListener('click', () => addMaterialAtSelection(materialItems.get(button)));
     row.append(button, check, add);
     if (kind === 'video' && !missing) thumbnailObserver.observe(button);
     return row;
@@ -236,4 +240,5 @@ function renderMaterials() {
   updateHdrNotice();
   updateMaterialSelection();
   updateMaterialBatchControls();
+  window.syncConcatAddLabels?.(true);
 }

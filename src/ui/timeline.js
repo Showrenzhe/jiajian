@@ -14,6 +14,7 @@ window.mountEditTimeline = function (host, ctx) {
   const selection=window.mountTimelineSelection(host,{busy:ctx.busy,removed:ctx.afterRemove,changed(count) {
     voiceSettings.hidden=!voiceBlocks.has(selection.single());
     ctx.selectionChanged(count);
+    if (pieceSelection && (count!==1 || candidateSlots.get(selection.single())?.clip!==pieceSelection.clip)) pieceSelection=undefined;
   }});
   function removeItem(list,item) {
     const at=list.indexOf(item);
@@ -79,6 +80,7 @@ window.mountEditTimeline = function (host, ctx) {
     }
     return {wrapper, form, field, body, foot, save, message};
   }
+  let pieceSelection;
   let playTime = 0, fit = null, refreshFrame, lastState, lastKey;
   let cachedDraftDuration;
   let focusShot, focusClip, voiceTarget, shotDrag, refocusShot;
@@ -95,7 +97,7 @@ window.mountEditTimeline = function (host, ctx) {
   document.body.append(dropHint);
   const copySources=new WeakMap();
   let timeScale = 60, totalTime = 0, shotTimes = [], widths = [];
-  let scrubBounds=[], cutWindows, layoutFocus, scrubWithDraftPlan=false;
+  let layoutFocus;
   let headWidth;
   const standardScales = [16, 32, 60, 100, 180];
   let zoomScales = standardScales, manualScale = 60, zoomAnchor, zoomFrame, relayoutZoom;
@@ -116,13 +118,14 @@ window.mountEditTimeline = function (host, ctx) {
     tick:(time)=>{playTime=time;syncCursor();ctx.draftTick?.();}, changed:(playing)=>ctx.draftPlaybackChanged?.(playing),
   });
   let confirmedDraftSpeed, choosingDraftSpeed=false;
-  function draftPlan(report,pauseJobs) {
+  function draftPlan(report,pauseJobs,mapPictureEdits=false) {
     const state=ctx.state(), focus=focusClip ?? state.selected;
     if(confirmedDraftSpeed && confirmedDraftSpeed.key===lastKey && confirmedDraftSpeed.focus===focus
         && confirmedDraftSpeed.min===state.autoSpeedRange.min && confirmedDraftSpeed.max===state.autoSpeedRange.max) {
       state.draftSpeedChoices=confirmedDraftSpeed.choices;
     }
     state.onSpeedChallenge=report;
+    state.mapPictureEdits=mapPictureEdits;
     state.pauseJobs=pauseJobs;
     const layout=window.draftTimeline.timing(state,clipSpan,ctx.asset,focus);
     return window.draftTimeline.makePlan(state,layout,ctx.asset,window.waveformSource,focus);
@@ -190,9 +193,12 @@ window.mountEditTimeline = function (host, ctx) {
   const heights = new Map();
   const cursor=el('i','sequence-cursor');
   const cursorClock=el('span','sequence-cursor-clock');
+  const cursorText=document.createTextNode('');
+  cursorClock.append(cursorText);
   cursorClock.setAttribute('aria-hidden','true');
   cursor.append(cursorClock);
-  let scrubPointer, scrubX, scrubFrame, activeSeek;
+  let scrubPointer, scrubX, scrubFrame, scrubViewport, scrubBorder=0;
+  let timelineScroll=0;
   let resizeDrag,layerDrag;
   let locatedMaterial, snapGeometry = [];
   // Draw a single scanline stretched over the visible tracks. Crossing a snap
@@ -284,23 +290,94 @@ window.mountEditTimeline = function (host, ctx) {
     return !alt && window.timelineSnapping.enabled ? window.timelineSnapping.nearest(anchors,at,6/timeScale) : undefined;
   }
   const blocksBySource = new Map();
-  const thumbQueue=[];
+  const firstFrameQueue=[],thumbQueue=[];
+  const pendingFrames=new Map();
+  const visibleStrips=new Set();
+  const framesByClip=new WeakMap();
+  const sampleKeys=new WeakMap();
+  const backdrops=new WeakMap();
+  const retries=new WeakMap();
   let thumbWorkers=0;
-  function loadVisibleFrames() {
-    while(thumbWorkers<3 && thumbQueue.length) {
-      const node=thumbQueue.shift();
-      if(!node.isConnected) continue;
-      thumbWorkers++;
-      ctx.thumbnail(node.dataset.thumb,Number(node.dataset.time)).then((url)=>{if(url && node.isConnected) node.src=url;})
-        .catch(()=>{}).finally(()=>{thumbWorkers--;loadVisibleFrames();});
+  function wantsFrame(img) {
+    return img.isConnected && visibleStrips.has(img.parentElement) && !img.hasAttribute('data-ready');
+  }
+  function requestFrame(img,first=false) {
+    if(!wantsFrame(img)) return;
+    const id=img.dataset.thumb, time=Number(img.dataset.time), key=id+'/'+time;
+    let job=pendingFrames.get(key);
+    if(!job) {
+      job={id,time,key,nodes:new Set()};
+      pendingFrames.set(key,job);
+      (first ? firstFrameQueue : thumbQueue).push(job);
+    }
+    job.nodes.add(img);
+  }
+  function discardBackdrop(frames) {
+    backdrops.get(frames)?.remove();
+    backdrops.delete(frames);
+    frames.classList.remove('has-backdrop');
+  }
+  async function loadFrame(job) {
+    const url=await ctx.thumbnail(job.id,job.time).catch(()=>null);
+    const failed=[];
+    while(job.nodes.size) {
+      const nodes=[...job.nodes].filter(wantsFrame);
+      job.nodes.clear();
+      await Promise.all(nodes.map(async img=>{
+        try {
+          if(!url) throw Error();
+          img.src=url;
+          await img.decode();
+          if(!img.isConnected || !img.parentElement?.classList.contains('sequence-frames')) return;
+          img.dataset.ready='';
+          const frames=img.parentElement;
+          if(backdrops.has(frames) && !frames.querySelector('[data-thumb]:not([data-ready])')) discardBackdrop(frames);
+        } catch {
+          if(wantsFrame(img)) {
+            img.removeAttribute('src');
+            failed.push(img);
+          }
+        }
+      }));
+    }
+    // Both a busy thumbnail queue and a JPEG evicted before the protocol GET
+    // can be transient. Reacquire its URL, with bounded retries per visible visit.
+    for(const img of failed) {
+      const attempt=retries.get(img) ?? 0;
+      if(attempt>=3) continue;
+      retries.set(img,attempt+1);
+      setTimeout(()=>{requestFrame(img);loadVisibleFrames();},250*4**attempt);
     }
   }
-  const thumbObserver = new IntersectionObserver((entries) => {
-    for (const {target, isIntersecting} of entries) {
-      if (!isIntersecting) continue;
-      thumbObserver.unobserve(target);
-      thumbQueue.push(target);
+  function loadVisibleFrames() {
+    while(thumbWorkers<3 && (firstFrameQueue.length || thumbQueue.length)) {
+      const job=firstFrameQueue.shift() ?? thumbQueue.shift();
+      if(![...job.nodes].some(wantsFrame)) {pendingFrames.delete(job.key);continue;}
+      thumbWorkers++;
+      loadFrame(job).finally(()=>{
+        if(pendingFrames.get(job.key)===job) pendingFrames.delete(job.key);
+        thumbWorkers--;loadVisibleFrames();
+      });
     }
+  }
+  function requestStrip(frames) {
+    const middle=frames.children[Math.floor(frames.children.length/2)];
+    if(middle?.dataset.thumb) requestFrame(middle,true);
+    for(const img of frames.children) if(img.dataset.thumb) requestFrame(img);
+  }
+  const thumbObserver=new IntersectionObserver(entries=>{
+    const entering=[];
+    for(const entry of entries) {
+      const {target,isIntersecting}=entry;
+      if(!isIntersecting || !target.isConnected) {visibleStrips.delete(target);continue;}
+      visibleStrips.add(target);
+      for(const img of target.children) retries.delete(img);
+      entering.push(entry);
+    }
+    // Adjacent lanes at the same edit point should receive their first images
+    // together, even when reading the source via a slow network share.
+    entering.sort((a,b)=>a.boundingClientRect.left-b.boundingClientRect.left);
+    for(const {target} of entering) requestStrip(target);
     loadVisibleFrames();
   }, {root: host, rootMargin: '80px'});
   const clipSpan = window.candidatePlaybackSeconds;
@@ -656,7 +733,12 @@ window.mountEditTimeline = function (host, ctx) {
   function closeVideoMenu() {
     if(videoMenu.matches(':popover-open')) videoMenu.hidePopover();
   }
-  videoMenu.addEventListener('toggle',()=>{if(!videoMenu.matches(':popover-open')) menuCell?.removeAttribute('data-menu-anchor');});
+  videoMenu.addEventListener('toggle',()=>{
+    if(!videoMenu.matches(':popover-open')) {
+      menuCell?.removeAttribute('data-menu-anchor');
+      scheduleNarrationRefresh();
+    }
+  });
   function setVideoItems(slot) {
     const state=ctx.state();
     const index=state.shots.indexOf(slot.shot);
@@ -678,6 +760,16 @@ window.mountEditTimeline = function (host, ctx) {
       button.disabled=Boolean(reason);
       if(reason) button.title=reason;
     }
+    const removeItem=videoMenu.querySelector('[data-action=delete]');
+    for (const action of ['remove','split']) {
+      const control=pieceButton(action,slot);
+      control.setAttribute('role','menuitem');
+      const reason=action==='remove' && pieceSelection?.clip!==slot.clip ? '先点选候选中的一段' : undefined;
+      if(reason) {control.disabled=true;control.title=reason;}
+      removeItem.after(control);
+    }
+    const remove=videoMenu.querySelector('[data-action=delete]');
+    if(remove) presentEditorCommand(remove,menuCommands.delete,{title:'移除整个候选',visible:true});
     return true;
   }
   function setClipItems(cell,entry,x,alt) {
@@ -764,6 +856,13 @@ window.mountEditTimeline = function (host, ctx) {
     keyboardCell=target.closest('button.sequence-block');
     if(!keyboardCell && clipboard && target.closest('.kind-pip .sequence-content,.kind-sticker .sequence-content') && !target.closest('[data-track-locked]')) return;
     event.preventDefault();
+    const selectedSlot=candidateSlots.get(keyboardCell);
+    if(selectedSlot?.clip && !ctx.busy() && !keyboardCell.closest('[data-track-locked]')){
+      const index=target.closest('[data-piece-index]')?.dataset.pieceIndex;
+      selection.selectOnly(selectedSlot.clip);
+      pieceSelection=index===undefined ? undefined : {clip:selectedSlot.clip,index:Number(index)};
+      paintPieceSelection();
+    }
     showCellMenu(keyboardCell,event.clientX,event.clientY,event.altKey);
   },true);
   host.addEventListener('click',event=>{clearContextHint();keyboardCell=event.target.closest('button.sequence-block');},true);
@@ -995,8 +1094,8 @@ window.mountEditTimeline = function (host, ctx) {
   function draw() {
     refreshFrame=undefined;
     cancelFilmstripUpdate();
-    clearContextHint();
-    contextHint.textContent='';
+    const focusedSelection=document.activeElement===selection.single();
+    if(!focusedSelection) clearContextHint();
     closeVideoMenu();
     if (!host.clientWidth) {relayoutZoom=undefined;return;}
     layerDrag?.cancel();
@@ -1011,11 +1110,7 @@ window.mountEditTimeline = function (host, ctx) {
     layoutFocus=focusClip ?? s.selected;
     const layout=window.draftTimeline.timing(s,clipSpan,ctx.asset,layoutFocus);
     const speech=window.draftTimeline.narrationTimeline(s,layout);
-    scrubWithDraftPlan=s.shots.some(group=>group.some(clip=>clip.speedOverflow))
-      || Object.entries(s.trackControls ?? {}).some(([id,flags])=>flags.disabled || /^vis\d+$/.test(id) && (flags.hidden || flags.solo))
-      || layout.aligned?.some((part,i)=>part?.clip?.speed !== undefined && s.settings[i]?.duration
-        && !window.usesPlacedVideoSource(part.clip,false) && Math.abs(candidateSourceSeconds(part.clip)-layout.widths[i])>1e-6);
-    ({widths,starts:shotTimes,total:totalTime,cutWindows}=layout);
+    ({widths,starts:shotTimes,total:totalTime}=layout);
     headWidth=parseFloat(getComputedStyle(host).getPropertyValue('--track-head-width'));
     const viewportWidth=host.clientWidth, currentScroll=host.scrollLeft;
     const contentWidth=viewportWidth-headWidth;
@@ -1023,18 +1118,19 @@ window.mountEditTimeline = function (host, ctx) {
     if (fit!==false) zoomScales=scalesAround(timeScale);
     ctx.showZoom(zoomScales.indexOf(timeScale)+1,zoomScales.length);
     const timelineWidth=Math.max(contentWidth-2,totalTime*timeScale);
-    const oldFrames = new Map();
-    for (const image of host.querySelectorAll('img[data-thumb][src]')) {
-      const key = image.dataset.thumb + '/' + image.dataset.time;
-      if (!oldFrames.has(key)) oldFrames.set(key, []);
-      oldFrames.get(key).push(image);
-    }
     const canvas=el('div','sequence-canvas');
     const blocks=[], filmstrips=[];
     showSnap();
     blocksBySource.clear();
     waveforms.clear();
     canvas.style.width=(timelineWidth+headWidth)+'px';
+    function updateClipping(viewWidth) {
+      // A fitted overview already shows the whole axis. Skip offscreen clip
+      // contents only when at least three of four viewport widths are outside it.
+      canvas.toggleAttribute('data-long-axis',totalTime*timeScale>=4*viewWidth);
+    }
+    updateClipping(contentWidth);
+
     function row(label, cls, key, layer) {
       const node=el('div','sequence-row '+cls), head=el('div','sequence-head');
       const track=el('div','sequence-content');
@@ -1169,14 +1265,8 @@ window.mountEditTimeline = function (host, ctx) {
     const ruler=row('时间标尺','sequence-ruler');
     scaleRuler(ruler,timelineWidth,viewportWidth,currentScroll);
     const videoCells=window.videoLaneCells(s.shots,shotTimes,widths);
-    scrubBounds=s.shots.map(()=>({start:Infinity,end:-Infinity}));
-    for(const lane of videoCells) for(const cell of lane ?? []) {
-      const bounds=scrubBounds[cell.index];
-      const cut=cutWindows?.get(cell.clip);
-      bounds.start=Math.min(bounds.start,cut?.start ?? cell.start);
-      bounds.end=Math.max(bounds.end,cut?.end ?? cell.start+cell.span);
-    }
     const depth=Math.max(1,videoCells.length);
+    canvas.toggleAttribute('data-many-video-lanes',depth>=3);
     for(let j=0;j<depth;j++) {
       const lane=row('视频 '+(j+1),'sequence-video','vis'+j);
       candidateSlots.set(lane,{lane:j,track:lane});
@@ -1189,10 +1279,9 @@ window.mountEditTimeline = function (host, ctx) {
       const gaps=window.emptyVideoCells(occupied,shotTimes,widths).filter(cell=>cell.span>=1/(s.fps || 30)-1e-7);
       for(const {index:i,clip,start,span,gap,anchor} of occupied.concat(gaps)) {
         const b=block(lane,start,span,clip?.asset.name ?? '',clip ? (event)=>{
-          focusShot=s.shots[i];focusClip=clip;voiceTarget=undefined;
-          playTime=start;syncCursor();ctx.preview(clip);
+          selectAtPlayhead(clip,s.shots[i],event.target.closest('[data-piece-index]')?.dataset.pieceIndex);
           host.querySelector('.sequence-selected')?.classList.remove('sequence-selected');
-          event.currentTarget.classList.add('sequence-selected');
+          candidateNodes.get(clip)?.classList.add('sequence-selected');
         } : undefined);
         b.dataset.dropShot=String(i);
         b.dataset.candidateIndex=String(j);
@@ -1215,6 +1304,13 @@ window.mountEditTimeline = function (host, ctx) {
         bindCopy(b,'视频',()=>ctx.copyClip(clip));
         b.dataset.moveCandidate='';
         b.onpointerdown=event=>{
+          if(event.target.closest('[data-piece-edge]')) return;
+          if(b.hasAttribute('data-single-piece') && event.isPrimary && event.button===0 && !event.ctrlKey && !event.metaKey && !event.shiftKey) {
+            const bounds=b.getBoundingClientRect(),grip=Math.min(5,bounds.width*.15);
+            const relative=event.clientX-bounds.left;
+            const edge=relative<grip ? 'start' : relative>bounds.width-grip ? 'end' : undefined;
+            if(edge) {startPieceTrim(event,slot,0,edge);return;}
+          }
           if(draggedCandidate || ctx.busy() || !event.isPrimary || event.button!==0 || event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
           draggedCandidate={button:b,clip,owner,id:event.pointerId,startX:event.clientX,startY:event.clientY};
         };
@@ -1235,15 +1331,19 @@ window.mountEditTimeline = function (host, ctx) {
         b.setAttribute('aria-label',b.title);
         b.setAttribute('aria-haspopup','menu');
         b.setAttribute('aria-keyshortcuts','Shift+F10 Control+C Control+V Alt+ArrowLeft Alt+ArrowRight Alt+ArrowUp Alt+ArrowDown');
-        const frames=el('span','sequence-frames');
+        const frames=framesByClip.get(clip) ?? el('span','sequence-frames');
+        framesByClip.set(clip,frames);
         const {ranges,rate}=pictureRanges(clip,i);
         const retained=ranges.reduce((sum,r)=>sum+r.end-r.start,0);
         const strip={frames,clip,ranges,rate,span,retained};
         filmstrips.push(strip);
-        sizeFilmstrip(strip,oldFrames);
+        sizeFilmstrip(strip);
         b.prepend(frames);
+        const backdrop=backdrops.get(frames);
+        if(backdrop) b.prepend(backdrop);
         waveforms.add(b,clip.asset,{ranges,span:span*rate,loop:clip.speedOverflow==='loop',
           volume:clip.volume,muted:clip.sourceMuted || !s.keepAudio || s.muted.has(j) || !window.trackControls.allows(s.trackControls,'vis'+j,'audio')});
+        if (clip.asset.kind==='video') decoratePieces(b,slot);
         b.ondblclick=()=>{if (clip.asset.kind==='video') window.editorCommands.execute('edit-clip',{slot:{shot:owner,clip}}); else editShot(s,i);};
       }
     }
@@ -1288,7 +1388,6 @@ window.mountEditTimeline = function (host, ctx) {
         bindMaterialSource(b, asset);
         const map=track.map;
         if (map.trimStart || map.trimEnd) {
-          if (track.active && s.narrationTrim?.mode==='smart') scrubWithDraftPlan=true;
           const labels=window.editorMessages.narrationTrim;
           const detail=labels.detail(Number(map.trimStart.toFixed(3)),Number(map.trimEnd.toFixed(3)));
           b.title+=' · '+detail;
@@ -1550,16 +1649,19 @@ window.mountEditTimeline = function (host, ctx) {
       if(e.button!==0 || scrubPointer!=null || resizeDrag || e.target.closest('[data-timeline-marker]') || (!ruler.contains(e.target) && e.target!==cursor)) return;
       e.preventDefault();
       scrubPointer=e.pointerId;scrubX=e.clientX;
+      scrubViewport=host.getBoundingClientRect();scrubBorder=host.clientLeft;timelineScroll=host.scrollLeft;
       host.setPointerCapture(e.pointerId);
       ctx.pause();
       scrubAt(scrubX);
     };
     canvas.addEventListener('click',(e)=>{if(e.target.classList.contains('sequence-content') && e.target!==ruler) {voiceTarget=undefined;focusClip=undefined;ctx.clear();}});
     const restoreFocus=host.contains(document.activeElement);
-    thumbObserver.disconnect();thumbQueue.length=0;host.replaceChildren(canvas);
+    thumbObserver.disconnect();visibleStrips.clear();host.replaceChildren(canvas);
     if(libraryDrag) showLibraryLane(libraryDrag.material,libraryDrag.maxLanes);
-    if(restoreFocus && document.activeElement===document.body) host.focus({preventScroll:true});
     selection.attach(canvas);
+    const retainedFocus=focusedSelection ? selection.single() : undefined;
+    if(restoreFocus && document.activeElement===document.body) (retainedFocus ?? host).focus({preventScroll:true});
+    if(!retainedFocus) clearContextHint();
     if (refocusShot) {
       const moved=strip.querySelector('[data-drop-shot="'+s.shots.indexOf(refocusShot)+'"]');
       moved?.focus({preventScroll:true});
@@ -1571,7 +1673,7 @@ window.mountEditTimeline = function (host, ctx) {
       }
       refocusShot=undefined;
     }
-    for (const thumb of canvas.querySelectorAll('[data-thumb]:not([src])')) thumbObserver.observe(thumb);
+    for(const strip of filmstrips) if(strip.clip.asset.kind==='video' && !strip.clip.asset.missing) thumbObserver.observe(strip.frames);
     finishZoomLayout();
     let lastViewportWidth=viewportWidth;
     relayoutZoom=()=>{
@@ -1583,6 +1685,7 @@ window.mountEditTimeline = function (host, ctx) {
       if(scaleChanged || viewportWidth!==lastViewportWidth || headWidth!==previousHeadWidth) closeVideoMenu();
       lastViewportWidth=viewportWidth;
       timeScale=nextScale;
+      updateClipping(viewportWidth-headWidth);
       if(fit!==false) zoomScales=scalesAround(timeScale);
       const width=Math.max(viewportWidth-headWidth-2,totalTime*timeScale);
       const desired=zoomAnchor ? zoomAnchor.time*timeScale-zoomAnchor.offset : host.scrollLeft;
@@ -1632,26 +1735,50 @@ window.mountEditTimeline = function (host, ctx) {
     }
     if(strips.length) filmstripTimer=setTimeout(()=>{filmstripFrame=requestAnimationFrame(update);},120);
   }
-  function sizeFilmstrip({frames,clip,ranges,rate,span,retained},oldFrames) {
+  function sizeFilmstrip(strip) {
+    const {frames,clip,ranges,rate,span,retained}=strip;
     const count=Math.max(1,Math.min(6,Math.ceil(span*timeScale/76)));
-    if(frames.childElementCount===count) return;
-    for(const img of frames.children) thumbObserver.unobserve(img);
-    const images=document.createDocumentFragment();
+    if(strip.count===count) return;
+    strip.count=count;
+    const times=[];
     for(let n=0;n<count;n++) {
-      let img=el('img','sequence-thumb');img.alt='';img.draggable=false;
-      if(clip.asset.kind==='image') img.src=clip.asset.url;
-      else {
-        const at=span*rate*(n+.5)/count;
-        let remaining=clip.speedOverflow==='loop' && retained>0 ? at%retained : Math.min(Math.max(0,retained-1e-6),at);
-        let seconds=clip.start;
-        for(const r of ranges){seconds=r.start+remaining;if(seconds<r.end) break;remaining-=r.end-r.start;}
-        img.dataset.thumb=clip.asset.id;img.dataset.time=String(Math.max(0,seconds));
-        img=oldFrames?.get(img.dataset.thumb+'/'+img.dataset.time)?.pop() ?? img;
-        if(!oldFrames) thumbObserver.observe(img);
-      }
-      images.append(img);
+      const at=span*rate*(n+.5)/count;
+      let remaining=clip.speedOverflow==='loop' && retained>0 ? at%retained : Math.min(Math.max(0,retained-1e-6),at);
+      let seconds=clip.start;
+      for(const r of ranges){seconds=r.start+remaining;if(seconds<r.end) break;remaining-=r.end-r.start;}
+      times.push(String(Math.max(0,seconds)));
     }
-    frames.replaceChildren(images);
+    const still=clip.asset.kind==='image';
+    const signature=JSON.stringify([clip.asset.id,still ? clip.asset.url : null,times]);
+    if(sampleKeys.get(frames)===signature) return;
+    sampleKeys.set(frames,signature);
+    // Move decoded images themselves; a fresh request for their old URLs may
+    // miss the desktop JPEG cache. Keep a single layer from this candidate only.
+    const usable=img=>!still && img.dataset.thumb===clip.asset.id && img.hasAttribute('data-ready') &&
+      ranges.some(r=>Number(img.dataset.time)>=r.start && Number(img.dataset.time)<=r.end);
+    const previous=[...frames.children].filter(usable);
+    if(previous.length) {
+      let backdrop=backdrops.get(frames);
+      if(!backdrop) {
+        backdrop=el('span','sequence-frame-backdrop');
+        backdrop.setAttribute('aria-hidden','true');
+        backdrops.set(frames,backdrop);
+      }
+      backdrop.replaceChildren(...previous);
+      frames.before(backdrop);
+      frames.classList.add('has-backdrop');
+    } else if(backdrops.has(frames)) {
+      const backdrop=backdrops.get(frames);
+      for(const img of [...backdrop.children]) if(!usable(img)) img.remove();
+      if(!backdrop.childElementCount) discardBackdrop(frames);
+    }
+    frames.replaceChildren(...times.map(time=>{
+      const img=el('img','sequence-thumb');img.alt='';img.draggable=false;
+      if(still) img.src=clip.asset.url;
+      else {img.dataset.thumb=clip.asset.id;img.dataset.time=time;}
+      return img;
+    }));
+    if(visibleStrips.has(frames)) {requestStrip(frames);loadVisibleFrames();}
   }
   function scaleRuler(ruler,width,viewportWidth,scroll) {
     const step=[.25,.5,1,2,5,10,30,60,120,300,600,1800,3600].find(v=>v*timeScale>=55) ?? 7200;
@@ -1696,7 +1823,8 @@ window.mountEditTimeline = function (host, ctx) {
       else relayoutZoom?.();
     });
   }
-  function syncCursor(scroll=host.scrollLeft) {
+  function syncCursor(scroll=timelineScroll) {
+    timelineScroll=scroll;
     if(!lastState) return;
     const time=Math.min(totalTime,playTime);
     const x=time*timeScale;
@@ -1709,12 +1837,12 @@ window.mountEditTimeline = function (host, ctx) {
     const frame=Math.floor(time*rate+1e-5);
     const clock=window.playbackTimecode(frame/rate,rate);
     const label=scrubPointer==null ? clock : clock+' · '+window.editorMessages.timelineFrame(frame);
-    if(cursorClock.textContent!==label) cursorClock.textContent=label;
+    if(cursorText.data!==label) cursorText.data=label;
     // Keep the label on the roomy side without measuring its width while scrubbing.
     cursorClock.toggleAttribute('data-before',x-scroll>visibleWidth/2);
   }
   host.addEventListener('scroll',()=>{
-    syncCursor();
+    syncCursor(host.scrollLeft);
     const ruler=host.querySelector('.sequence-ruler .sequence-content');
     if(ruler) drawRuler(ruler,Number(ruler.dataset.width));
   },{passive:true});
@@ -1784,8 +1912,8 @@ window.mountEditTimeline = function (host, ctx) {
     setFold(node,key,wasFolded);
     ctx.scroll();
   }
-  function scrubAt(x,viewport=host.getBoundingClientRect(),scroll=host.scrollLeft) {
-    const origin=viewport.left+headWidth+host.clientLeft;
+  function scrubAt(x,viewport=scrubViewport,scroll=timelineScroll) {
+    const origin=viewport.left+headWidth+scrubBorder;
     const visibleX=Math.max(origin,Math.min(viewport.right,x));
     scrubTime((visibleX-origin+scroll)/timeScale,scroll);
   }
@@ -1793,51 +1921,16 @@ window.mountEditTimeline = function (host, ctx) {
     playTime=Math.max(0,Math.min(totalTime,time));
     pastePosition=positionAt(playTime);
     syncCursor(scroll);
-    if(scrubWithDraftPlan) {
-      draftTransport.scrub(draftPlan,playTime);
-      return;
-    }
-    draftTransport.stopForScrub();
-    if(ctx.seekComposition(playTime)) return;
-    let index,clip,bestLane=Infinity;
-    for(const [i,shot] of (lastState?.shots ?? []).entries()) {
-      const bounds=scrubBounds[i];
-      if(!bounds || playTime<bounds.start || playTime>bounds.end) continue;
-      const first=window.draftTimeline.chosen(shot,focusClip,lastState);
-      if(!first) continue;
-      const solo=window.soloLaneSequence(shot,first,lastState.trackControls,widths[i]);
-      const sequence=solo.length ? solo : window.joinedVideoSequence(shot,first);
-      const lanes=window.candidateVideoLanes(shot);
-      for(const candidate of sequence.length ? sequence : [first]) {
-        const placed=candidate.videoStart ?? shotTimes[i],cut=cutWindows?.get(candidate);
-        const start=cut?.start ?? placed,end=cut?.end ?? placed+window.pictureSpan(candidate,widths[i]);
-        if(playTime<start || (playTime>=end && !(playTime===totalTime && playTime===end))) continue;
-        const lane=lanes[shot.indexOf(candidate)];
-        if(lane>bestLane || !window.trackControls.allows(lastState.trackControls,'vis'+lane,'visual')) continue;
-        bestLane=lane;index=i;clip=candidate;
-      }
-    }
-    if(!clip) {
-      if(activeSeek!==null) ctx.clear();
-      activeSeek=null;
-      return;
-    }
-    focusShot=lastState.shots[index];focusClip=clip;
-    let elapsed=playTime-(clip.videoStart ?? shotTimes[index]);
-    if(cutWindows?.has(clip)) elapsed=Math.max(0,Math.min(window.pictureSpan(clip,widths[index])-1e-7,elapsed));
-    const offset=holdsPicture(clip,index) ? Math.min(elapsed,Math.max(0,candidateSourceSeconds(clip)-1e-6/(clip.speed || 1)))
-      : elapsed*clipSpan(clip)/pictureClockSpan(clip,index);
-    ctx.seek(clip,offset);
-    activeSeek=clip;
+    draftTransport.scrub(draftPlan,playTime);
   }
   function frameScrub() {
     scrubFrame=undefined;
     if(scrubPointer==null) return;
-    const bounds=host.getBoundingClientRect();
+    const bounds=scrubViewport;
     const overflow=scrubX-(bounds.right-14);
     const underflow=scrubX-(bounds.left+headWidth+14);
     const step=overflow>0 ? Math.ceil(overflow/3) : underflow<0 ? Math.floor(underflow/3) : 0;
-    const before=host.scrollLeft;
+    const before=timelineScroll;
     if(step) host.scrollLeft+=Math.max(-36,Math.min(step,36));
     const scroll=step ? host.scrollLeft : before;
     scrubAt(scrubX,bounds,scroll);
@@ -1909,11 +2002,32 @@ window.mountEditTimeline = function (host, ctx) {
       return;
     }
     const relative=Math.max(0,elapsed-(clip.look?.head??0))/(clip.speed||1);
-    if(activeSeek===clip && hold && playTime>=start+sourceSeconds
-      && playTime<=start+window.pictureSpan(clip,widths[index]) && Math.abs(relative-sourceSeconds)<.001) return;
-    activeSeek=undefined;
     const ratio=Math.min(1,relative/sourceSeconds);
     playTime=(clip.videoStart ?? shotTimes[index])+Math.min(pictureClockSpan(clip,index)*ratio,clip.videoDuration ?? Infinity); syncCursor();
+  }
+  // A background voice analysis may finish between a pointer press and its drop.
+  // Keep gesture targets alive, then apply the new timing to the idle monitor.
+  const gesturePointers=new Set();
+  let narrationRefreshPending=false,narrationRefreshFrame;
+  function scheduleNarrationRefresh() {
+    if(!narrationRefreshPending || narrationRefreshFrame!==undefined || gesturePointers.size || libraryDrag) return;
+    narrationRefreshFrame=requestAnimationFrame(()=>{
+      narrationRefreshFrame=undefined;
+      if(gesturePointers.size || libraryDrag || videoMenu.matches(':popover-open')) return;
+      narrationRefreshPending=false;
+      cachedDraftDuration=undefined;
+      if(refreshFrame===undefined) draw();
+      if(draftTransport.state() && !draftTransport.playing()) refreshMonitoring();
+    });
+  }
+  host.addEventListener('pointerdown',event=>gesturePointers.add(event.pointerId),true);
+  for(const type of ['pointerup','pointercancel']) window.addEventListener(type,event=>{
+    if(gesturePointers.delete(event.pointerId)) scheduleNarrationRefresh();
+  },true);
+  window.addEventListener('blur',()=>{gesturePointers.clear();scheduleNarrationRefresh();});
+  function refreshMeasuredNarration() {
+    narrationRefreshPending=true;
+    scheduleNarrationRefresh();
   }
   function refresh(key,keepDraftPlayback=false) {
     if(!keepDraftPlayback && key!==undefined && lastKey!==undefined && key!==lastKey) draftTransport.stop();
@@ -2000,8 +2114,27 @@ window.mountEditTimeline = function (host, ctx) {
     const reason=ctx.candidatePlacementError(drag.clip,drag.owner,drag.owner,undefined,lane);
     const placement=el('div','candidate-slot candidate-new-placement');
     placement.style.width=drag.home.style.width;
-    placement.append(drag.button.querySelector('.sequence-frames').cloneNode(true),
-      drag.button.querySelector('.sequence-clip-header, .sequence-clip-label').cloneNode(true));
+    // The drop preview is a snapshot. Copy decoded pixels so an evicted JPEG
+    // URL cannot turn a valid picture (or its zoom backdrop) into an empty tile.
+    for(const source of drag.button.querySelectorAll('.sequence-frame-backdrop,.sequence-frames')) {
+      const layer=source.cloneNode(false);
+      for(const img of source.children) {
+        if(img.complete && img.naturalWidth) {
+          const tile=el('canvas','sequence-thumb');
+          const scale=Math.min(1,320/Math.max(img.naturalWidth,img.naturalHeight));
+          tile.width=Math.max(1,Math.round(img.naturalWidth*scale));
+          tile.height=Math.max(1,Math.round(img.naturalHeight*scale));
+          tile.getContext('2d').drawImage(img,0,0,tile.width,tile.height);
+          layer.append(tile);
+        } else {
+          const tile=el('span','sequence-thumb');
+          tile.dataset.thumb='';
+          layer.append(tile);
+        }
+      }
+      placement.append(layer);
+    }
+    placement.append(drag.button.querySelector('.sequence-clip-header, .sequence-clip-label').cloneNode(true));
     drag.placement=placement;
     drag.newLane=newVideoLane(lane,reason && '视频轨已满',drag.owner);
     const bottom=host.parentElement.querySelector('#new-shot-drop');
@@ -2143,6 +2276,10 @@ window.mountEditTimeline = function (host, ctx) {
     drag.target=node;
     drag.slot=slot;
     drag.rejection=reason;
+    if(drag.bottom) {
+      if(node===drag.newLane) drag.bottom.node.dataset.candidatePlacement=reason ? 'rejected' : 'active';
+      else delete drag.bottom.node.dataset.candidatePlacement;
+    }
     dropHint.toggleAttribute('data-new-lane',Boolean(free && !reason));
     dropHint.textContent=reason || (free ? '视频 '+(slot.lane+1)+' · '+summary(slot.videoStart)+' · 时长 '+summary(slot.span) : '');
     host.toggleAttribute('data-drag-rejected',Boolean(reason));
@@ -2222,6 +2359,7 @@ window.mountEditTimeline = function (host, ctx) {
     dropHint.textContent='';
     dropHint.removeAttribute('data-new-lane');
     libraryDrag=undefined;
+    scheduleNarrationRefresh();
   }
   function previewLibrarySlot(place) {
     if(!libraryDrag) return;
@@ -2418,6 +2556,7 @@ window.mountEditTimeline = function (host, ctx) {
     const drag=draggedCandidate;
     if(!drag) return;
     const target=drag.target,slot=drag.slot,rejection=drag.rejection,displaced=slot?.clip;
+
     const from=drag.active && !drag.cancelled ? drag.button.getBoundingClientRect() : null;
     const otherFrom=target?.classList.contains('candidate-displaced') && target.getBoundingClientRect();
     draggedCandidate=undefined;
@@ -2643,10 +2782,209 @@ window.mountEditTimeline = function (host, ctx) {
     }
     revealCandidateLane(first);
   }
+  function seekEditorTime(time) {
+    playTime=Math.max(0,Math.min(totalTime,time));
+    pastePosition=positionAt(playTime);
+    syncCursor();
+    draftTransport.scrub(draftPlan,playTime);
+  }
+
+  function selectAtPlayhead(clip,shot,index) {
+    const time=playTime, scroll=host.scrollLeft;
+    focusShot=shot;focusClip=clip;voiceTarget=undefined;
+    ctx.preview(clip);
+    finishControlEdit();
+    host.scrollLeft=scroll;
+    pieceSelection=index===undefined ? undefined : {clip,index:Number(index)};
+    paintPieceSelection();
+    seekEditorTime(time);
+  }
+
+  function paintPieceSelection() {
+    for (const node of host.querySelectorAll('.timeline-piece-active')) node.classList.remove('timeline-piece-active');
+    if (pieceSelection) candidateNodes.get(pieceSelection.clip)?.querySelector('[data-piece-index="'+pieceSelection.index+'"]')?.classList.add('timeline-piece-active');
+  }
+
+  function capturePieceFocus() {
+    const node=selection.single(),slot=candidateSlots.get(node);
+    if (!slot?.clip) return;
+    return {shot:slot.index,candidate:slot.shot.indexOf(slot.clip),piece:pieceSelection?.clip===slot.clip ? pieceSelection.index : undefined,
+      material:slot.clip.asset.id,time:playTime,scroll:host.scrollLeft};
+  }
+
+  function restorePieceFocus(state) {
+    finishControlEdit();
+    const shot=ctx.state().shots[state.shot],clip=shot?.[state.candidate];
+    if (!clip || clip.asset.id!==state.material) return;
+    selection.selectOnly(clip);
+    playTime=state.time;
+    selectAtPlayhead(clip,shot,state.piece!==undefined && state.piece<(clip.ranges?.length ?? 1) ? state.piece : undefined);
+    candidateNodes.get(clip)?.focus({preventScroll:true});
+    host.scrollLeft=state.scroll;
+  }
+
+  function pieceButton(action,slot) {
+    const control=btn(action==='split' ? '在播放头分割' : '移除所选小段',event=>{
+      event.stopPropagation();
+      if (slot) closeVideoMenu();
+      runPieceEdit(action,slot);
+    });
+    if(!slot) {
+      control.id='timeline-piece-'+action;
+      control.className='secondary';
+      if(action==='split') control.setAttribute('aria-keyshortcuts','Control+B');
+    }
+    control.replaceChildren(icon(action==='split'?'scene':'track-delete'),el('span','',action==='split'?'在播放头分割':'移除所选小段'));
+    presentEditorCommand(control,'timeline-piece-'+action);
+    control.dataset.pieceAction=action;
+    return control;
+  }
+  const splitButton=pieceButton('split'),removePieceButton=pieceButton('remove');
+  document.getElementById('track-redo').after(splitButton,removePieceButton);
+  window.addEventListener('cutshortcutschange',()=>{
+    presentEditorCommand(splitButton,'timeline-piece-split');
+    presentEditorCommand(removePieceButton,'timeline-piece-remove');
+  });
+
+  function pieceTarget(slot) {
+    const current=slot ?? candidateSlots.get(selection.single());
+    if (ctx.busy()) return {reason:'当前任务正在运行，请完成后再剪辑。'};
+    if (!current?.clip || (!slot && selection.size!==1)) return {reason:'请在主时间线上选中一条视频候选。'};
+    if (ctx.state().trackControls?.['vis'+current.lane]?.locked) return {reason:'视频轨道已锁定，请先解锁。'};
+    if (!current.shot.includes(current.clip)) return {reason:'候选已发生变化，请重新选择。'};
+    return current;
+  }
+
+  function canPieceEdit(action) {
+    const slot=pieceTarget();
+    return !slot.reason && (action==='split' || pieceSelection?.clip===slot.clip);
+  }
+
+  function runPieceEdit(action,requested) {
+    const slot=pieceTarget(requested);
+    if (slot.reason) {ctx.notify(slot.reason);return false;}
+    const {clip,shot}=slot;
+    if(requested && focusClip!==clip) selectAtPlayhead(clip,shot,pieceSelection?.clip===clip ? pieceSelection.index : undefined);
+    const mapped=window.timelinePieces.mapPieces(clip,slot,draftPlan(undefined,undefined,true));
+    let change=mapped;
+    if (!mapped.reason) {
+      change=action==='split' ? window.timelinePieces.split(clip,mapped,playTime,lastState.fps)
+        : window.timelinePieces.remove(clip,pieceSelection?.clip===clip ? pieceSelection.index : undefined);
+    }
+    if (change.reason) {ctx.notify(change.reason);return false;}
+    commitPieces(slot,change.ranges,change.selected,action!=='split');
+    if(action==='split') flashSplit(playTime);
+    return true;
+  }
+
+  function commitPieces(slot,ranges,index,changesLength) {
+    const time=playTime,scroll=host.scrollLeft;
+    slot.clip.ranges=ranges;
+    if(changesLength) delete slot.clip.matchedDuration;
+    ctx.change();
+    finishControlEdit();
+    selection.selectOnly(slot.clip);
+    playTime=time;
+    selectAtPlayhead(slot.clip,slot.shot,index);
+    candidateNodes.get(slot.clip)?.focus({preventScroll:true});
+    host.scrollLeft=scroll;
+  }
+
+  function decoratePieces(block,slot) {
+    const ranges=window.timelinePieces.rangesOf(slot.clip);
+    if(ranges.length===1) {
+      block.setAttribute('data-single-piece','');
+      return;
+    }
+    const strip=el('span','timeline-pieces');
+    const total=ranges.reduce((sum,r)=>sum+r.end-r.start,0);
+    for(const [index,range] of ranges.entries()) {
+      const part=el('span','timeline-piece');
+      part.dataset.pieceIndex=String(index);
+      part.title='第 '+(index+1)+' 段 · 原片 '+range.start.toFixed(3)+'–'+range.end.toFixed(3)+' 秒';
+      part.style.flexGrow=String((range.end-range.start)/total);
+      if(pieceSelection?.clip===slot.clip && pieceSelection.index===index) part.classList.add('timeline-piece-active');
+      for(const edge of ['start','end']) {
+        const handle=el('span','timeline-piece-edge');
+        handle.dataset.pieceEdge=edge;
+        handle.title=edge==='start'?'拖动修剪入点':'拖动修剪出点';
+        handle.addEventListener('pointerdown',event=>startPieceTrim(event,slot,index,edge));
+        part.append(handle);
+      }
+      strip.append(part);
+    }
+    block.append(strip);
+  }
+
+  function startPieceTrim(event,slot,index,edge) {
+    if(event.button!==0 || !event.isPrimary || ctx.busy()) return;
+    event.preventDefault();event.stopPropagation();
+    const target=pieceTarget(slot);
+    if(target.reason) {ctx.notify(target.reason);return;}
+    const {clip}=slot;
+    const before=playTime;
+    selection.selectOnly(clip);
+    selectAtPlayhead(clip,slot.shot,index);
+    const mapping=window.timelinePieces.mapPieces(clip,slot,draftPlan(undefined,undefined,true));
+    if(mapping.reason) {ctx.notify(mapping.reason);return;}
+    const piece=mapping.pieces[index],anchor=event.clientX,
+      old=piece.range, fps=clip.asset.fps, range=window.timelinePieces.rangesOf(clip), node=candidateNodes.get(clip);
+    const boundary=edge==='start'?piece.start:piece.end;
+    const limits=edge==='start'
+      ? [index && range[index-1].end<=old.start ? range[index-1].end : clip.start,old.end-1/fps]
+      : [old.start+1/fps,index+1<range.length && range[index+1].start>=old.end ? range[index+1].start : clip.end];
+    let proposal=old[edge], nextX=anchor, alt=event.altKey, pending, done=false;
+    const pointer=event.pointerId, anchors=snapAnchors(node);
+    function paint() {
+      pending=undefined;
+      const at=boundary+(nextX-anchor)/timeScale;
+      const snap=matchTime(anchors,at,alt);
+      const shift=(snap ?? at)-boundary;
+      proposal=Math.max(limits[0],Math.min(limits[1],Math.round((old[edge]+shift*piece.rate)*fps)/fps));
+      const markedAt=boundary+(proposal-old[edge])/piece.rate;
+      showSnap(markedAt);
+      ctx.previewPieceFrame(clip,edge==='end'?Math.max(old.start,proposal-1/fps):proposal);
+    }
+    function move(e) {
+      if(e.pointerId!==pointer) return;
+      nextX=e.clientX;alt=e.altKey;
+      if(pending===undefined) pending=requestAnimationFrame(paint);
+    }
+    function finish(commit,e) {
+      if(done || (e?.pointerId!==undefined && e.pointerId!==pointer)) return;
+      done=true;
+      cancelAnimationFrame(pending);
+      if(commit) {nextX=e.clientX;alt=e.altKey;paint();}
+      window.removeEventListener('pointermove',move,true);
+      window.removeEventListener('pointerup',up,true);
+      window.removeEventListener('pointercancel',cancel,true);
+      window.removeEventListener('blur',cancel);
+      window.removeEventListener('keydown',key,true);
+      if(host.hasPointerCapture(pointer)) host.releasePointerCapture(pointer);
+      dismissSnap();
+      suppressDragClick();
+      playTime=before;
+      if(commit && Math.abs(proposal-old[edge])>1e-7) {
+        const ranges=range.with(index,{...old,[edge]:proposal});
+        if(ranges.reduce((sum,r)=>sum+r.end-r.start,0)>=.1-1e-7) return commitPieces(slot,ranges,index,true);
+        ctx.notify('修剪后候选至少须有 0.1 秒画面。');
+      }
+      seekEditorTime(before);
+    }
+    function up(e){finish(true,e);}
+    function cancel(e){finish(false,e);}
+    function key(e){if(e.key==='Escape'){e.preventDefault();e.stopImmediatePropagation();finish(false);}}
+    host.setPointerCapture(pointer);
+    window.addEventListener('pointermove',move,true);
+    window.addEventListener('pointerup',up,true);
+    window.addEventListener('pointercancel',cancel,true);
+    window.addEventListener('blur',cancel);
+    window.addEventListener('keydown',key,true);
+  }
+
   function selectClip(clip) {
     cachedDraftDuration=undefined;
     draftTransport.stop();
-    activeSeek=undefined;
     if(!lastState || host.hidden) return;
     const i=lastState.shots.findIndex((shot)=>shot.includes(clip));
     host.querySelector('.sequence-selected')?.classList.remove('sequence-selected');
@@ -2677,7 +3015,10 @@ window.mountEditTimeline = function (host, ctx) {
     node.focus({preventScroll:true});
     revealCandidateLane(node);
   }
-  return {editControls,refresh,refreshMonitoring,syncPlayer,selectClip,addCandidateLayer,toggleCandidateMute,insertBesideCandidate,focusCandidate,locateMaterial,editCaptions,openCardMatchMenu,openCandidateActions,materialVideoDrop,showLibraryLane,clearLibraryLane,previewLibrarySlot,removeSelected:selection.removeSelection,clearSelection:selection.clear,get selectionCount(){return selection.size;},
+  return {editControls,seekEditorTime,runPieceEdit,canPieceEdit,restorePieceFocus,capturePieceFocus,
+    get selectedCandidates(){return [...selection.keys()].filter(key=>candidateNodes.has(key));},
+    get hasSelectedPiece(){return Boolean(pieceSelection && selection.size===1 && candidateSlots.get(selection.single())?.clip===pieceSelection.clip);},
+    refresh,refreshMeasuredNarration,refreshMonitoring,syncPlayer,selectClip,addCandidateLayer,toggleCandidateMute,insertBesideCandidate,focusCandidate,locateMaterial,editCaptions,openCardMatchMenu,openCandidateActions,materialVideoDrop,showLibraryLane,clearLibraryLane,previewLibrarySlot,removeSelected:selection.removeSelection,clearSelection:selection.clear,get selectionCount(){return selection.size;},
     get selectedShot(){return candidateSlots.get(selection.single())?.shot;},
     get selectedCandidate(){return candidateSlots.get(selection.single())?.clip;},textSettings:()=>textSettings(ctx.state()),
     toggleDraftPlayback,
@@ -2704,8 +3045,8 @@ window.mountEditTimeline = function (host, ctx) {
       finishCandidateDrag(false);
       pastePosition=undefined;
       if(newProject) {clipboard=undefined;editControls.reset();}
-      draftTransport.stop();selection.clear();focusShot=focusClip=voiceTarget=activeSeek=undefined;
-      folded.clear();heights.clear();playTime=0;zoomAnchor=undefined;
+      draftTransport.stop();selection.clear();focusShot=focusClip=voiceTarget=undefined;
+      pieceSelection=undefined;folded.clear();heights.clear();playTime=0;zoomAnchor=undefined;
       if (newProject && fit===false) {
         // An extreme close-up of a short clip should not carry into another project's timeline.
         if (manualScale<standardScales[0] || manualScale>standardScales.at(-1)) {

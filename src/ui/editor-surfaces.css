@@ -374,7 +374,7 @@
 }
 
 .sequence-dialog, .layer-motion-dialog, .cut-track-editor, .track-organizer,
-.jj-cover-editor, .jj-visual-editor, .jj-batch-editor, #caption-zoom-dialog {
+.jj-cover-editor, .jj-visual-editor, .jj-batch-editor {
   color: var(--ink);
   background: var(--surface);
   border-color: var(--hairline);

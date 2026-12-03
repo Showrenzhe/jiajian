@@ -42,11 +42,20 @@ module.exports = async function checkTimelineInteraction(win, read, waitFor, che
     assert.equal(state.sampling, false, '播放头与气泡不采样底层素材');
     return frame;
   }
+  // Scrubbing follows the project compositor, including the decoded picture at the project time.
+  const showsVideo = (channel) => `(() => {
+    const video=document.querySelector('.draft-transport-preview:not([hidden]) video.draft-main:not([hidden])');
+    if(!video || video.readyState<2 || video.seeking || Math.abs(video.currentTime-.75)>=.08) return false;
+    const canvas=document.createElement('canvas');canvas.width=canvas.height=1;
+    const ctx=canvas.getContext('2d');ctx.drawImage(video,0,0,1,1);
+    const rgb=ctx.getImageData(0,0,1,1).data;
+    return rgb[${channel}]>70 && rgb[${channel}]>3*rgb[${1-channel}];
+  })()`;
   try {
     const x = left.left + left.width / 2;
     await mouse('mousePressed', x, ruler.top + 9);
     await mouse('mouseReleased', x, ruler.top + 9);
-    await waitFor('document.querySelector("#preview-name").textContent.includes("红色") && Math.abs(document.querySelector("#preview").currentTime-.75)<.08', '点标尺应定位到第一条素材中部');
+    await waitFor(showsVideo(0), '点标尺应定位到红色素材中部并解码红色帧');
     await checkClock(x,false);
     const linePoint = await read(`(() => {
       const cursor=document.querySelector('.sequence-cursor');
@@ -58,11 +67,12 @@ module.exports = async function checkTimelineInteraction(win, read, waitFor, che
     const to = next.left + next.width / 2;
     await mouse('mousePressed', linePoint.x, linePoint.y);
     await mouse('mouseMoved', to, linePoint.y);
-    await waitFor('document.querySelector("#preview-name").textContent.includes("绿色") && Math.abs(document.querySelector("#preview").currentTime-.75)<.08', '拖住播放线期间应跨分镜实时预览下一段');
+    await waitFor(showsVideo(1), '拖住播放线期间应跨分镜解码绿色素材中部');
     const greenFrame = await checkClock(to,true);
     const imageX = still.left + still.width / 2;
     await mouse('mouseMoved', imageX, linePoint.y);
-    await waitFor('document.querySelector("#preview-name").textContent.includes("静帧") && Math.abs(document.querySelector("#player-position").valueAsNumber-1.5)<.08', '经过图片时播放器应显示图片并同步停留时间');
+    await waitFor(`(() => {const image=document.querySelector('.draft-transport-preview:not([hidden]) img.draft-main:not([hidden])');
+      return image?.naturalWidth>0 && image.src===shots[2][0].asset.url && Math.abs(timeline.draftState().time-4.5)<.08;})()`, '经过图片时应显示第三镜的真实图片并同步工程时间');
     assert.ok(await checkClock(imageX,true)>greenFrame, '跨分镜后气泡显示递增的工程帧号');
     const finalX = imageX-5;
     await mouse('mouseReleased', finalX, linePoint.y);

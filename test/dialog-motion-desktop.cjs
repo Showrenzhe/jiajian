@@ -144,7 +144,7 @@ async function run() {
     await mouse(q('#app-settings'));
     assert.ok((await state(settings)).opacity < 1);
     await settle();
-    await mouse(q('#cloud-settings-cancel'));
+    await mouse(q('.studio-settings-close'));
     assert.equal((await state(settings)).modal,false);
     await mouse(q('#app-settings'));
     await settle();
@@ -153,7 +153,9 @@ async function run() {
     await settle();
 
     for (const [entry, panel] of [['#software-update-entry','#update-dialog'], ['#editing-help-entry','#editing-help-dialog']]) {
-      await mouse(q(entry));
+      await mouse(q('#studio-menubar [data-menu="view"]'));
+      await settle();
+      await mouse(q('#studio-command-menu [data-command="'+entry.slice(1)+'"]'));
       const material = await read(`(() => {
         const dialog = ${q(panel)}, style = getComputedStyle(dialog);
         return { glass:dialog.classList.contains("glass"), filter:style.backdropFilter,
@@ -167,7 +169,7 @@ async function run() {
       const exitTime = await read('parseFloat(getComputedStyle(' + q(panel) + ').transitionDuration)*1000');
       assert.ok(exitTime >= 120 && exitTime <= 160);
       await settle();
-      assert.equal(await read('document.activeElement.id'), entry.slice(1));
+      assert.equal(await read('document.activeElement.dataset.menu'), 'view');
     }
     await media('reduce');
     await mouse(trigger,2);

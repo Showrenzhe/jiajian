@@ -9,7 +9,7 @@ const { setTimeout: delay } = require('node:timers/promises');
 const { app, nativeTheme } = require('electron');
 const { launchDesktop } = require('../src/desktop.cjs');
 const { projectSpeedFormat } = require('../src/ui/messages-zh-cn.js');
-const { clickVisible } = require('./desktop-input.cjs');
+const { clickVisible, followSystemTheme } = require('./desktop-input.cjs');
 
 app.commandLine.appendSwitch('force-device-scale-factor', '1');
 app.setVersion(require('../package.json').version);
@@ -30,6 +30,7 @@ async function run() {
   const win = await launchDesktop({show:false, dataDirectory:profile});
   win.setContentSize(1366, 768);
   const wc = win.webContents;
+  await followSystemTheme(wc);
   wc.setBackgroundThrottling(false);
   const read = expr => wc.executeJavaScript(expr, true);
   const click = selector => clickVisible(wc, selector);

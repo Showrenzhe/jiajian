@@ -68,6 +68,7 @@
   for (const [id, key] of Object.entries({
     'timeline-in':'I', 'timeline-out':'O', 'timeline-clear-in':'Alt+I', 'timeline-clear-out':'Alt+O',
     'timeline-marker-add':'M', 'timeline-reverse':'J', 'timeline-pause':'K', 'timeline-forward':'L',
+    'timeline-piece-split':'Ctrl+B','timeline-piece-remove':null,
     'timeline-snap':null, 'timeline-loop':null, 'timeline-marker-prev':null, 'timeline-marker-next':null,
     'timeline-marker-rename':null, 'timeline-marker-delete':null,
   })) register({id, scope:'timeline', shortcut:[key], customizable:true, help:true});
@@ -99,7 +100,7 @@
   fixed('videoMenu', 'insert-shot-right', ']');
   for (const id of [
     'add-text','add-sticker','video-speed','settings.appearance','settings.shortcuts','open-project','add-shot','save-project-as',
-    'title-home','update-notice-dismiss','draft-context-delete','material-context-audio','material-import-files',
+    'title-home','update-notice-dismiss','draft-context-delete','material-context-target','material-context-audio','material-import-files',
     'material-import-directory','material-import','material-folder-import','material-audio-open',
     'prepare-preview','start-export','import-materials','timeline-more','track-more',
     'match-all-voice-duration','timeline-scenes','timeline-cover','creative-cover','timeline-appearance','batch-levels',

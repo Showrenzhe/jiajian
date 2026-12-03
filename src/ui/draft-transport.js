@@ -144,10 +144,16 @@
     return (clip && alignment.fixedSpeedPolicy(clip)) || clip?.matchedDuration || (fixedDuration && clip?.asset?.kind === 'video' && clip.speed !== undefined && !usesPlacedVideoSource(clip,false));
   }
 
+  function picturePlaybackRanges(ranges) {
+    if(ranges.length<2) return ranges;
+    const media=typeof module==='object' && module.exports ? require('./timeline-pieces.js') : window.timelinePieces;
+    return media.playbackRanges(ranges);
+  }
+
   function retainedPicture(clip,shotDuration,useFullSource=false) {
     const originalMaterialId=clip.sourceEdit?.asset?.id ?? clip.asset.id;
     if(clip.asset.kind==='image') return {clip,originalMaterialId,start:0,duration:shotDuration ?? clip.end,shotDuration};
-    const retained=waveformSource(clip.ranges ?? [{start:clip.start,end:clip.end}],clip.look?.head,clip.look?.tail);
+    const retained=waveformSource(picturePlaybackRanges(clip.ranges ?? [{start:clip.start,end:clip.end}]),clip.look?.head,clip.look?.tail);
     const speed=placedVideoSpeed(clip) || 1;
     const length=Math.min(retained.duration,!useFullSource && !alignment.fixedSpeedPolicy(clip) && !clip.matchedDuration && shotDuration ? shotDuration*speed : Infinity);
     const ranges=[];
@@ -285,20 +291,21 @@
       if(!text || end<=start || start>=total || !controls.allows(s.trackControls,key,'visual')) return;
       entries.push({text,start,end:Math.min(end,total),appearance,highlights,visual:true});
     }
-    function add(lane,asset,start,span,{ranges,head,tail,volume=100,visual=false,loop=false,layer,speed=1,cycle,cycleParts,trackKey,hold=false}={}) {
+    function add(lane,asset,start,span,{ranges,head,tail,volume=100,visual=false,loop=false,layer,speed=1,cycle,cycleParts,trackKey,hold=false,pictureOwner}={}) {
       if(!asset?.url || !(span>0) || start>=total || (!visual && !(volume>0))) return;
       const key=trackKey ?? controls.layerKey(layer);
       if (!controls.participates(s.trackControls,key)) return;
       if (!controls.allows(s.trackControls,key,'visual')) visual=false;
       if (!controls.allows(s.trackControls,key,'audio')) volume=0;
       const stop=Math.min(total,start+span);
-      const base={lane,asset,volume,visual,layer};
+      const base={lane,asset,volume,visual,layer,...(s.mapPictureEdits && pictureOwner && {pictureOwner})};
       if(cycle) { entries.push({...base,start,end:stop,source:ranges[0].start,rate:speed,cycle,...(cycleParts && {cycleParts})}); return; }
       if(asset.kind==='image') {
         if(stop>start) entries.push({...base,start,end:stop,source:0,rate:1});
         return;
       }
-      const source=sourceRanges(ranges ?? [{start:0,end:asset.duration}],head,tail);
+      const retained=ranges ?? [{start:0,end:asset.duration}];
+      const source=sourceRanges(pictureOwner ? picturePlaybackRanges(retained) : retained,head,tail);
       if(!(source.duration>0)) return;
       if(loop) {entries.push({...base,start,end:stop,source:0,rate:speed,loop:true});return;}
       let at=start, lastFrame;
@@ -407,7 +414,7 @@
             const source=part.sourceDuration ?? part.duration*speed;
             const volume=!fallback && s.keepAudio && !owner.sourceMuted && !s.muted.has(lanes[shot.indexOf(owner)]) ? (owner.volume ?? 100) : 0;
             add(pictureLane,owner.asset,offset,length,{ranges:[{start:part.start,end:part.start+source}],
-              speed,visual:true,volume,trackKey:'vis'+lanes[shot.indexOf(owner)],hold:part.holdLast,
+              speed,visual:true,volume,pictureOwner:owner,trackKey:'vis'+lanes[shot.indexOf(owner)],hold:part.holdLast,
               cycle:repeats>1 ? (part.cycleParts ? part.duration*speed : source) : 0,cycleParts:part.cycleParts});
             if(!fallback && (owner.layers?.length || owner.videoSubtitles)) {
               alignment.visitVisualIntervals(part,length,(piece,elapsed,segment,rate)=>{
@@ -423,7 +430,7 @@
           const source=sourceRanges(ranges,clip.look?.head,clip.look?.tail);
           const speed=placedSource ? placedVideoSpeed(clip) : source.duration/span;
           add(pictureLane,clip.asset,pictureAt,visibleSpan,{ranges,head:clip.look?.head,tail:clip.look?.tail,
-            visual:true,volume,trackKey:'vis'+lanes[shot.indexOf(clip)],speed,hold});
+            visual:true,volume,pictureOwner:clip,trackKey:'vis'+lanes[shot.indexOf(clip)],speed,hold});
           if(!fallback) {
             let offset=pictureAt;
             source.visit(0,Math.min(source.duration,visibleSpan*speed),false,(begin,end)=>{
@@ -523,6 +530,7 @@
     let playing=false, media=new Map(), entries=[], active=[], next=0, time=0, end=0, stamp, frame;
     let visual=false, canProxy=false, priming=false;
     let currentPicture, preloadQueues=[], reverseEntries;
+    let cursorTime, cursorReverse=false, preloadTime=-Infinity;
     let shuttleRate=1, shuttling=false;
     function bounds() {
       const range=getRange?.();
@@ -569,7 +577,7 @@
       if(!keepFrame) {
         if(!keepCover) handoff.clear(overlay);
         currentPicture=undefined;
-        for(const node of textNodes.values()) node.remove();
+        for(const node of textNodes.values()) window.unmountDraftText(node);
         textNodes.clear();media.clear();overlay.hidden=true;
       }
       if(visible) changed(false);
@@ -616,7 +624,10 @@
         release(item);warmed.delete(entry);
       }
       if(!playing || shuttleRate<0) return;
+      const rewind=at<preloadTime;
+      preloadTime=at;
       for(const queue of preloadQueues) {
+        if(rewind) queue.index=0;
         while(queue.index<queue.entries.length && queue.entries[queue.index].start<=at) queue.index++;
         const entry=queue.entries[queue.index];
         if(!entry || warmed.has(entry) || failed.has(entry.asset)) continue;
@@ -664,7 +675,14 @@
       // Only visit newly crossed boundaries and the currently visible lanes.
       const stop=playing && shuttleRate<0 ? bounds().stop : end;
       const at=Math.max(0,Math.min(time,stop-1e-6));
-      if(shuttleRate<0) {
+      const reverse=shuttleRate<0;
+      // A forward scrub crosses the same interval boundaries as playback. Rewind
+      // the index only when moving against its ordering or switching orderings.
+      if(cursorTime!==undefined && (cursorReverse!==reverse || (reverse ? at>cursorTime : at<cursorTime))) {
+        active=[];next=0;
+      }
+      cursorTime=at;cursorReverse=reverse;
+      if(reverse) {
         reverseEntries ??= [...entries].sort((a,b)=>b.end-a.end);
         active=active.filter(entry=>entry.start<=at);
         while(next<reverseEntries.length && reverseEntries[next].end>at) {
@@ -817,9 +835,10 @@
       }
       if(picture && failed.has(picture.asset)) handoff.clear(overlay);
       for(const [lane,item] of media) if(!live.has(lane) || failed.has(item.asset)) {release(item);media.delete(lane);}
-      for(const [entry,node] of textNodes) if(!live.has(entry)) {node.remove();textNodes.delete(entry);}
+      for(const [entry,node] of textNodes) if(!live.has(entry)) {window.unmountDraftText(node);textNodes.delete(entry);}
       const visuals=active.some((e)=>e.visual && !failed.has(e.asset));
-      label.hidden=!entries.length || (visuals && !preparing);
+      const hideLabel=!entries.length || (visuals && !preparing);
+      if(label.hidden!==hideLabel) label.hidden=hideLabel;
       label.classList.toggle('draft-preparing',preparing);
       if(!label.hidden) {
         const message=preparing ? '正在准备倍速预览…' : active.filter(e=>e.asset && !failed.has(e.asset)).map(e=>e.asset.name).join(' · ') || '轨道试听';
@@ -860,14 +879,15 @@
       time=Math.max(start,Math.min(stop,target));stamp=now;
       render();tick(time);
       if(finished || (failed.size && entries.every((e)=>e.gap || failed.has(e.asset)))) {
-        pause();
+        if(finished) {halt(true);seek(time);}
+        else pause();
         return;
       }
       frame=requestAnimationFrame(step);
     }
     function setPlan(plan) {
       discardWarm();
-      entries=plan;reverseEntries=undefined;active=[];next=0;
+      entries=plan;reverseEntries=undefined;active=[];next=0;cursorTime=undefined;preloadTime=-Infinity;
       // Preload the next picture and independently timed sounds before a cut.
       preloadQueues=[
         plan.filter(entry=>entry.asset && entry.visual && !entry.layer),
@@ -884,6 +904,7 @@
       changed(playing);
     }
     function scrub(getPlan,seconds) {
+      if(!overlay.hidden && !playing && time===seconds) return;
       if(overlay.hidden) {
         const plan=getPlan();
         if(plan.length) {handoff.capture();handoff.moveTo(overlay);}
@@ -928,9 +949,8 @@
       // re-enabling a take can reveal the same position without loading a source preview.
       if(!entries.length) playing=false;
       discardWarm();
-      for(const queue of preloadQueues) queue.index=0;
       const {start,stop}=playing ? bounds() : {start:0,stop:end};
-      active=[];next=0;time=Math.max(start,entries.length ? Math.min(stop,seconds) : seconds);
+      time=Math.max(start,entries.length ? Math.min(stop,seconds) : seconds);
       for(const item of media.values()) {
         item.targetSet=false;item.heldEnd=false;item.sampleReady=false;
         if(item.endFrameCallback!==undefined) {

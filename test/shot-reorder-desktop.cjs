@@ -1,5 +1,6 @@
 'use strict';
 
+
 const assert = require('node:assert/strict');
 const { mkdtempSync } = require('node:fs');
 const fs = require('node:fs/promises');
@@ -12,7 +13,7 @@ const { exportBatch, inspectAsset } = require('../src/media.cjs');
 const { loadProject, saveProject } = require('../src/project-format.cjs');
 const { createPreviewBatch, selectPreviewPlans } = require('../src/preview-plans.cjs');
 const { ffmpeg, fixtures } = require('./fixtures.cjs');
-const { clickVisible, dragLibraryItem } = require('./desktop-input.cjs');
+const {clickVisible, dragLibraryItem, followSystemTheme} = require('./desktop-input.cjs');
 
 app.disableHardwareAcceleration();
 
@@ -54,6 +55,7 @@ async function check() {
   win.setContentSize(1420,940);
   const wc=win.webContents;
   wc.setBackgroundThrottling(false);wc.debugger.attach();
+  await followSystemTheme(wc);
   async function read(js) {
     try {return await wc.executeJavaScript(js,true);}
     catch(error) {throw new Error('执行界面检查失败 '+js,{cause:error});}
@@ -106,7 +108,7 @@ async function check() {
     await wait('!'+marker+'.hidden','显示插入线');
     const insertedAt=await read('Math.round('+marker+'.getBoundingClientRect().left)');
     const boundary=await read('(()=>{const r='+query('.sequence-shots [data-drop-shot="'+to+'"]')+'.getBoundingClientRect();return '+(portion<.5?'r.left':'r.right')+'})()');
-    assert.ok(Math.abs(insertedAt-boundary)<5,'插入线在目标分镜的正确一侧');
+    assert.ok(Math.abs(insertedAt-boundary)<5,'插入线在目标分镜的正确一侧 '+JSON.stringify({from,to,start,end,insertedAt,boundary}));
     if(cancel) await key('Escape',27);
     await mouse('mouseReleased',end);
     await wait(marker+'.hidden','结束拖动后收起插入线');
@@ -283,7 +285,7 @@ async function check() {
     const source=cell(0,1),middle=cell(1,0),target=cell(2,0),empty=cell(3,0);
     const clipNamed=(selector,name)=>query(selector+' .sequence-clip-name')+'?.textContent==='+JSON.stringify(path.basename(name));
     const originalClips=await read(clips);
-    const sourcePoint=await center(source),middlePoint=await center(middle),targetPoint=await center(target),emptyPoint=await center(empty);
+    const middlePoint=await center(middle),targetPoint=await center(target),emptyPoint=await center(empty),sourcePoint=await center(source);
     const sourceBounds=await bounds(source),targetBounds=await bounds(target);
     assert.ok(targetBounds.width>sourceBounds.width*1.5,'不同宽度的源槽和目标槽');
     await mouse('mousePressed',sourcePoint);await mouse('mouseReleased',sourcePoint);
@@ -779,6 +781,7 @@ async function check() {
     opens.push(singleFile);await click('#open-project');await verify(['A','B','C']);await fitTimeline();
     const singleBaseline=(await loadProject(await saveAs('新增轨前'))).config;
     const expectedClips=await read(clips);
+    let checkedBackgroundRefresh=false;
     async function hoverNewLane(row) {
       await wait('!document.getAnimations().some(a=>a.id==="candidate-arrival")','等待上一操作的片段归位');
       const start=await center(cell(0,row));
@@ -786,6 +789,16 @@ async function check() {
       await mouse('mousePressed',start);
       await mouse('mouseMoved',{x:start.x+9,y:start.y});
       await wait('!!'+query(zone),'提起已放置的片段后可拖入视频轨下方');
+      if(!checkedBackgroundRefresh) {
+        checkedBackgroundRefresh=true;
+        const retained=await read(`(async()=>{
+          const held=document.querySelector('.candidate-moving'),target=${query(zone)};
+          timeline.refreshMeasuredNarration();
+          await new Promise(done=>requestAnimationFrame(()=>requestAnimationFrame(done)));
+          return held?.isConnected && target?.isConnected && held.matches('.candidate-moving');
+        })()`);
+        assert.ok(retained,'后台口播停顿测量完成时，保留正在拖动的片段和新轨落点');
+      }
       await center(zone);
       const area=await bounds(zone),end={x:otherColumn.x+otherColumn.width/2,y:area.y+area.height/2};
       await mouse('mouseMoved',end);
@@ -969,10 +982,13 @@ async function check() {
       else assert.ok(pixel[channel]>100 && pixel[channel]===Math.max(...pixel),'输出应在指定时间播放正确视频 '+seconds);
     }
 
-    opens.push(singleFile);await click('#open-project');await wait(rows+'===1 && '+clipNamed(cell(1,0),files.green),'重开单轨原稿');
+    opens.push(singleFile);await click('#open-project');
+    // Both projects have the same green clip and one video lane. Wait for the
+    // requested file to finish opening before switching its subproject.
+    await wait(query('#notice')+'.textContent.includes("已打开工程：新增轨道原稿") && !'+query('#open-project')+'.disabled && '+rows+'===1 && '+clipNamed(cell(1,0),files.green),'重开单轨原稿');
     async function switchProject(id) {
       await wait('!'+query('#subproject-select')+'.disabled','工程打开完成后可以切换子工程');
-      await read(`(()=>{const e=${query('#subproject-select')};e.value=${JSON.stringify(id)};e.dispatchEvent(new Event("change"))})()`);
+      await read(`(async()=>{const e=${query('#subproject-select')};e.value=${JSON.stringify(id)};e.dispatchEvent(new Event("change"));await new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r)))})()`);
     }
     await switchProject('alt');await fitTimeline();await commitNewLane(0);
     const branchFile=await saveAs('子工程新增轨');

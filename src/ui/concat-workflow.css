@@ -1,0 +1,83 @@
+#return-to-edit{margin-inline-start:auto}
+#player-time[role=button]{cursor:text}
+#concat-timecode-input{width:12ch;font:inherit;font-variant-numeric:tabular-nums}
+#montage-inspector .editor-properties > .panel-heading{justify-content:flex-start;gap:8px}
+#montage-inspector #output-format{flex:none;margin-inline-end:auto}
+#inspector-output-settings{flex:none;white-space:nowrap}
+#export-heading{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.caption-swatches button strong{white-space:nowrap;font-size:14px}
+#concat-export{box-sizing:border-box;position:fixed;inset:0;width:100%;max-width:none;height:100%;max-height:none;margin:0;padding:0;border:0;border-radius:0;background:var(--canvas);color:var(--ink);overflow:hidden}
+#concat-export[open]{display:flex;flex-direction:column;animation:ce-open .18s ease-out}
+#concat-export header,#concat-export footer{flex:none;background:var(--surface);padding:12px 20px}
+#concat-export header,.ce-footer{display:flex;align-items:center;justify-content:space-between;gap:12px}
+#concat-export h2,#concat-export h3{margin:0}
+#concat-export h3{font-size:15px;margin-bottom:14px}
+#concat-export .ce-grid{display:grid;grid-template-columns:minmax(0,1.25fr) minmax(0,1fr) minmax(0,1fr);align-content:start;align-items:start;gap:12px;padding:18px;min-height:0;overflow:auto;flex:1;container-type:normal}
+.ce-panel{background:var(--surface);border:1px solid var(--line);border-radius:12px;padding:16px;min-width:0}
+.ce-panel p{overflow-wrap:anywhere}
+.ce-panel dl{display:grid;grid-template-columns:max-content 1fr;gap:10px;margin:0 0 16px}
+.ce-panel dd{text-align:right;margin:0}
+#ce-player{display:block;width:100%;aspect-ratio:16/9;object-fit:contain;background:black;border-radius:6px}
+#ce-player[hidden],#concat-export #export-settings-entry{display:none}
+#concat-export[data-batch=true] #preview-batch{display:block;padding:0;border:0;box-shadow:none;background:transparent}
+#concat-export #preview-batch-list{height:clamp(150px,30vh,330px);overflow:auto}
+#concat-export .batch-heading,#concat-export .batch-heading .project-actions{display:flex;flex-wrap:wrap;gap:5px}
+#concat-export footer #output{max-height:22vh;overflow:auto}
+#ce-actions .export-actions{display:flex;flex-wrap:wrap;gap:8px}
+#concat-export .ce-footer>output{min-width:0;font-variant-numeric:tabular-nums}
+@media(max-width:1079px){#concat-export .ce-grid{grid-template-columns:minmax(0,1.2fr) minmax(0,1fr)}.ce-preview{grid-row:span 2}}
+@media(max-width:719px){#concat-export .ce-grid{grid-template-columns:minmax(0,1fr)}.ce-preview{grid-row:auto;order:0}.ce-dest{order:1}.ce-spec{order:2}#concat-export #ce-player{display:none}}
+@media(prefers-reduced-motion:reduce){#concat-export[open]{animation:none}}
+@keyframes ce-open{from{transform:translateY(20px);opacity:.35}to{transform:translateY(0);opacity:1}}
+
+#concat-export{--ce-line:color-mix(in srgb,var(--ink) 14%,transparent);background:var(--surface)}
+#concat-export header{position:relative;min-height:52px;justify-content:center;padding:0 48px;border-bottom:1px solid var(--ce-line)}
+#concat-export header h2{font-size:14px;font-weight:600}
+#concat-export header button{position:absolute;right:12px;font-size:12px}
+#concat-export .ce-grid{width:100%;max-width:1200px;box-sizing:border-box;align-self:center;padding:16px 24px;gap:20px}
+#concat-export .ce-panel{padding:0 8px;border:0;background:transparent}
+#concat-export .ce-panel h3{font-size:13px;font-weight:600;margin:0 0 12px}
+#concat-export .ce-panel dl{font-size:13px;align-items:center;row-gap:12px}
+#concat-export .ce-panel dd select{width:100%;min-width:0}
+.ce-path-row{display:flex;align-items:center;gap:6px}
+#ce-path{background:var(--well);border-radius:5px;font-size:12px;padding:7px;flex:1;min-width:0;overflow-wrap:anywhere}
+#ce-choose{flex:none}
+#ce-poster{display:block;width:100%;aspect-ratio:16/9;object-fit:contain;background:#121212;border-radius:6px}
+#ce-poster[hidden]{display:none}
+#concat-export footer{border-top:1px solid var(--ce-line)}
+#concat-export .ce-footer,#ce-result{width:100%;max-width:1180px;margin:auto}
+#concat-export #start-export{min-width:150px}
+@media(min-width:1080px){#concat-export .ce-grid{grid-template-columns:repeat(3,minmax(0,1fr))}}
+@media(max-width:719px){#concat-export #ce-poster{display:none}}
+
+#concat-export{inset:32px 0 0;height:calc(100% - 32px)}
+#concat-export::backdrop{background:transparent}
+#concat-export #start-export{color:var(--studio-on-accent);background:var(--action-fill)}
+
+#ce-jobs,#ce-feedback{width:100%;max-width:1180px;margin:0 auto}
+#ce-feedback:not([hidden]){display:block;margin-bottom:5px}
+#ce-compact-monitor{width:min(92vw,520px);max-height:90vh;color:var(--ink);background:var(--surface);border:1px solid var(--line);padding:12px;border-radius:12px}
+#ce-compact-monitor header{display:flex;align-items:center;justify-content:space-between}
+#ce-compact-monitor h2{font-size:14px}
+
+.monitor-navigation {display:flex;align-items:center;justify-content:center;gap:2px;}
+#player-transport .monitor-navigation button:not(#player-play) {display:grid;place-items:center;background:none;box-shadow:none;color:var(--ink);width:24px;height:28px;min-height:0;padding:3px;border:0;border-radius:4px;}
+#player-transport .monitor-navigation button:not(#player-play):hover {background:var(--control-fill);}
+#player-transport .monitor-navigation button:disabled {opacity:.35;}
+.monitor-navigation svg {width:17px;height:17px;}
+.monitor-navigation button:not(#player-play) path {fill:none;stroke:currentColor;stroke-width:1.8;stroke-linejoin:round;stroke-linecap:round;}
+#player-transport .monitor-navigation[data-compact] button:not(#player-play) {display:none;}
+
+#editor-workspace[data-under-export] {visibility:hidden;}
+/* This full-window sheet has an opaque surface in both themes. */
+dialog#concat-export {contain:layout paint style;backdrop-filter:none;}
+#concat-export #preview-batch-list.virtual {contain:strict;overscroll-behavior:contain;scrollbar-gutter:stable;background:var(--surface);will-change:transform;}
+#concat-export #preview-batch-list.virtual .batch-entry {contain:layout paint style;}
+
+.monitor-navigation:not([data-compact]) {transform:translate(27px,-1px);}
+
+#player-more-menu > .player-picker {display:flex;align-items:center;gap:8px;}
+#player-more-menu > .player-picker::before {content:'成片画幅';}
+@container player-controls (width < 350px) {
+  .monitor-navigation {grid-column:2;grid-row:1;}
+}

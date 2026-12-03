@@ -48,10 +48,7 @@
   }
   function modeChanged() {
     if (frame.dataset.mode !== 'montage') { closeTour(); return; }
-    if (!localStorage.getItem('jiajian.editing-tour.v1')) {
-      localStorage.setItem('jiajian.editing-tour.v1','seen');
-      showTour(0);
-    }
+
   }
   new MutationObserver(modeChanged).observe(frame,{attributes:true,attributeFilter:['data-mode']});
   modeChanged();

@@ -115,6 +115,44 @@ test('标签触发 Windows 构建，安装包通过校验后发布到 GitHub 草
     ['npm ci', 'npm test', 'npm run test:smoke']);
 });
 
+test('正式标签仅允许 main，独立预览标签也可来自远程 release/preview', async t => {
+  const workflow = yaml.load(await fs.readFile(path.join(__dirname, '../.github/workflows/release-windows.yml'), 'utf8'));
+  const steps = workflow.jobs.release.steps;
+  const guard = steps.find(step => step.id === 'release_branch');
+  assert.equal(guard.if, undefined);
+  assert.equal(guard['continue-on-error'], undefined);
+  assert.equal(steps.find(step => step.uses?.startsWith('actions/checkout@')).with['fetch-depth'], 0);
+  if (process.platform !== 'win32') return;
+
+  const root = await fixture(t);
+  const script = path.join(root, 'release-branch.ps1');
+  await fs.writeFile(script, guard.run);
+  const check = tag => execFileSync(guard.shell, ['-NoProfile', '-NonInteractive', '-File', script], {
+    cwd: root, stdio: 'pipe', env: { ...process.env, RELEASE_TAG: tag },
+  });
+  const git = (...args) => execFileSync('git', ['-c', 'user.name=Test', '-c', 'user.email=test@example.invalid',
+    '-c', 'commit.gpgsign=false', ...args], { cwd: root, stdio: 'pipe' });
+  const stable = 'v1.0.1';
+  const preview = 'v1.0.1-preview.1';
+  git('init');
+  git('commit', '--allow-empty', '-m', '正式基线');
+  git('update-ref', 'refs/remotes/origin/main', 'HEAD');
+  check(stable);
+  check(preview);
+
+  git('commit', '--allow-empty', '-m', '预览候选');
+  git('branch', 'release/preview');
+  assert.throws(() => check(preview), { status: 1 });
+  git('update-ref', 'refs/remotes/origin/release/preview', 'HEAD');
+  check(preview);
+  assert.throws(() => check(stable), { status: 1 });
+
+  git('commit', '--allow-empty', '-m', '尚未合入的修改');
+  assert.throws(() => check(preview), { status: 1 });
+  git('update-ref', '-d', 'refs/remotes/origin/main');
+  assert.throws(() => check(stable), { status: 1 });
+});
+
 test('含开发公钥的标签在打包前被拦截，替换后放行', async t => {
   const workflow = yaml.load(await fs.readFile(path.join(__dirname, '../.github/workflows/release-windows.yml'), 'utf8'));
   const guard = workflow.jobs.release.steps.find(step => step.id === 'license_key');

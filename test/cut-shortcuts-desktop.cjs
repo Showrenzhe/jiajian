@@ -10,13 +10,16 @@ const {launchDesktop} = require('../src/desktop.cjs');
 const {saveProject} = require('../src/project-format.cjs');
 const {inspectAsset} = require('../src/media.cjs');
 const {ffmpeg} = require('./fixtures.cjs');
-const {clickVisible} = require('./desktop-input.cjs');
+const {clickVisible,followSystemTheme} = require('./desktop-input.cjs');
 const {execFile} = require('node:child_process');
 const {promisify} = require('node:util');
 
 app.disableHardwareAcceleration();
-const profile = process.env.JIAJIAN_SHORTCUT_TEST_DIR;
-if (profile) app.setPath('userData', path.join(profile,'profile'));
+const profile=process.env.JIAJIAN_SHORTCUT_TEST_DIR ?? require('node:fs').mkdtempSync(path.join(os.tmpdir(),'jiajian-shortcut-runner-'));
+const data=path.join(profile,process.env.JIAJIAN_SHORTCUT_PHASE ? 'profile' : 'runner');
+require('node:fs').mkdirSync(data,{recursive:true});
+app.setPath('userData',data);
+app.setPath('sessionData',data);
 async function check(dir) {
   const file = path.join(dir, '剪辑.sdworkbench'), pathVideo = path.join(dir, '测试.mp4');
   await ffmpeg(['-f','lavfi','-i','testsrc2=s=160x90:r=24:d=3','-c:v','libx264','-threads','2',pathVideo]);
@@ -55,8 +58,14 @@ async function check(dir) {
         {type, ...pos, clickCount, button:'left', buttons:type==='mousePressed'?1:0});
     }
   }
+  const shortcutHome='.studio-home-links [data-command="cut-shortcuts-entry"]';
+  const shortcutMenu='[data-menu="edit"]';
+  let shortcutAnchor;
   const openSettings = async () => {
-    await click('#cut-shortcuts-entry');
+    const home=await read('document.querySelector(".app-frame").dataset.mode==="home"');
+    shortcutAnchor=home ? shortcutHome : shortcutMenu;
+    await click(shortcutAnchor);
+    if(!home) await click('#studio-command-menu [data-command="cut-shortcuts-entry"]');
     await wait('document.querySelector("#cut-shortcuts-dialog:modal")');
     assert.equal(await read('!!document.querySelector("#cloud-settings-dialog:modal")'),false);
     await read('Promise.allSettled(document.querySelector("#cut-shortcuts-dialog").getAnimations().map(animation=>animation.finished))');
@@ -69,17 +78,15 @@ async function check(dir) {
     await wait('typeof window.cutShortcuts?.actionFor === "function"');
   }
   try {
+    await followSystemTheme(wc);
     for (const [scheme,width] of [['light',1320],['dark',850]]) {
       win.setContentSize(width,900);
       await wc.debugger.sendCommand('Emulation.setEmulatedMedia',{features:[{name:'prefers-color-scheme',value:scheme}]});
       await wait(`document.documentElement.dataset.theme==="${scheme}"`);
-      assert.ok(await read(`(()=>{const buttons=['software-update-entry','cut-shortcuts-entry','app-settings'].map(id=>document.getElementById(id));
-        const [update,shortcuts,settings]=buttons.map(el=>el.getBoundingClientRect());
-        return buttons.every(el=>el.checkVisibility()) && update.right<=shortcuts.left && shortcuts.right<=settings.left &&
-          settings.right<innerWidth && buttons[1].querySelector('use').getAttribute('href')==='#icon-keyboard';})()`));
+      assert.ok(await read('document.querySelector('+JSON.stringify(shortcutHome)+').checkVisibility()'),'首页侧栏显示快捷键入口');
       await openSettings();
       await click('#cut-shortcuts-close');
-      await wait('document.activeElement.id==="cut-shortcuts-entry" && !document.querySelector("dialog:modal")');
+      await wait('document.activeElement.matches('+JSON.stringify(shortcutAnchor)+') && !document.querySelector("dialog:modal")');
     }
     win.setContentSize(1320,900);
     await click('#home-open-project');
@@ -114,7 +121,7 @@ async function check(dir) {
     await openSettings();
     assert.equal(await label('split'), 'W / Ctrl+B');
     assert.equal(await read('document.querySelectorAll(".cut-shortcut-list .cut-shortcut-row").length'),13);
-    assert.equal(await read('document.querySelectorAll(".timeline-shortcut-list .cut-shortcut-row").length'),14);
+    assert.equal(await read('document.querySelectorAll(".timeline-shortcut-list .cut-shortcut-row").length'),16);
     assert.equal(await label('timeline-marker-add'),'M');
     assert.equal(await label('quick-save'), 'Ctrl+S');
     const storedBeforeConflict = await read('localStorage.getItem("jiajian.cut-shortcuts.v1")');
@@ -160,7 +167,8 @@ async function check(dir) {
     await key('k',2);
     await wait('document.getElementById("notice").textContent.includes("工程已保存")');
     assert.equal(await read('!!document.querySelector("#command-palette:modal")'),false);
-    await click('#command-palette-entry');
+    await click('[data-menu="view"]');
+    await click('#studio-command-menu [data-command="command-palette-entry"]');
     await wait('document.querySelector("#command-palette:modal")');
     await key('Escape');
     await openSettings();
@@ -192,7 +200,7 @@ async function check(dir) {
     assert.equal(await count(),1,'录制键位不得修改剪辑');
     assert.equal(await label('split'),'K');
     await key('Escape');
-    await wait('!document.querySelector("#cut-shortcuts-dialog[open]") && document.activeElement.id==="cut-shortcuts-entry"');
+    await wait('!document.querySelector("#cut-shortcuts-dialog[open]") && document.activeElement.matches('+JSON.stringify(shortcutAnchor)+')');
     await mouseClick(host+' .video-cut-ruler',.34);
     assert.match(await read('document.querySelector('+JSON.stringify(button('split'))+').title'),/K/);
     await key('w');
@@ -262,19 +270,30 @@ async function check(dir) {
     await openSettings();
     await click(bind('split'));
     await key('k');
+    assert.equal(await label('split'),'K / Ctrl+B');
     wc.session.flushStorageData();
-  } finally { wc.debugger.detach(); win.destroy(); }
+    await reload();
+    assert.equal(await label('split'),'K / Ctrl+B','相同资料重开窗口应保留键位');
+  } catch (error) {
+    wc.debugger.detach();
+    throw error;
+  }
+  wc.debugger.detach();
+  const closed=new Promise(resolve=>win.once('closed',resolve));
+  win.close();
+  await closed;
 }
 
 async function run() {
   if (process.env.JIAJIAN_SHORTCUT_PHASE === 'edit') return check(profile);
   if (process.env.JIAJIAN_SHORTCUT_PHASE === 'relaunch') {
     const win = await launchDesktop({show:false, dataDirectory:path.join(profile,'profile')});
-    assert.equal(await win.webContents.executeJavaScript('window.cutShortcuts.labelFor("split")'),'K / Ctrl+B');
+    const cold=await win.webContents.executeJavaScript('({label:window.cutShortcuts.labelFor("split"),saved:JSON.parse(localStorage.getItem("jiajian.cut-shortcuts.v1"))?.bindings?.split})');
+    assert.deepEqual(cold,{label:'K / Ctrl+B',saved:['K','Ctrl+B']},'正常退出后再启动仍应使用自定义键位');
     win.destroy();
     return;
   }
-  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'jiajian-shortcuts-'));
+  const dir=profile;
   for (const phase of ['edit','relaunch']) {
     await promisify(execFile)(process.execPath,[__filename], {
       env:{...process.env,JIAJIAN_SHORTCUT_TEST_DIR:dir,JIAJIAN_SHORTCUT_PHASE:phase},windowsHide:true,timeout:60000,
@@ -283,4 +302,4 @@ async function run() {
   console.log('快捷键子菜单、冲突、清空、重新分配撤销键、输入隔离、旋转提示、实际剪辑、冷启动持久化和损坏配置回退通过。');
 }
 
-run().then(()=>app.exit(0), error=>{console.error(error);app.exit(1);});
+run().then(()=>app.quit(), error=>{console.error(error);app.exit(1);});

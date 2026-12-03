@@ -5,7 +5,7 @@
   const root = document.documentElement;
   const system = matchMedia('(prefers-color-scheme: dark)');
   const motion = matchMedia('(prefers-reduced-motion: no-preference) and (forced-colors: none)');
-  let preference = 'system';
+  let preference = 'dark';
   let picker;
   let transition;
   let chromeFrame;
@@ -80,7 +80,7 @@
   system.addEventListener('change', () => { if (preference === 'system') apply(); });
   window.addEventListener('storage', (event) => {
     if (event.storageArea !== localStorage || (event.key !== key && event.key !== null)) return;
-    preference = supported(event.newValue) ? event.newValue : 'system';
+    preference = supported(event.newValue) ? event.newValue : 'dark';
     apply();
   });
 

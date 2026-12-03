@@ -4,6 +4,66 @@ const assert = require('node:assert/strict');
 const { test } = require('node:test');
 const { organizeTracks } = require('../src/ui/track-organizer.js');
 
+test('monitor scrubs reuse crossed boundaries and restore overlapping entries on reverse seeks', t => {
+  const { transport } = require('../src/ui/draft-transport.js');
+  const visible = new Set();
+  const createElement = () => ({ append() {}, classList: { toggle() {} } });
+  const replacements = {
+    document: { createElement, getElementById: () => null },
+    window: {
+      createDraftMusic: () => ({ stop() {} }),
+      mountDraftText(entry) { visible.add(entry.text); return entry.text; },
+      unmountDraftText(text) { visible.delete(text); },
+    },
+    requestAnimationFrame: () => 1,
+    cancelAnimationFrame() {},
+  };
+  for (const [name, replacement] of Object.entries(replacements)) {
+    const previous = Object.getOwnPropertyDescriptor(globalThis, name);
+    Object.defineProperty(globalThis, name, { value: replacement, configurable: true });
+    t.after(() => previous ? Object.defineProperty(globalThis, name, previous) : delete globalThis[name]);
+  }
+  const monitor = transport(createElement(), {
+    tick() {}, changed() {}, handoff: { clear() {}, capture() {}, moveTo() {} },
+  });
+  let pastBoundaryReads = 0, planLoads = 0;
+  const plan = Array.from({ length: 400 }, (_, i) => ({
+    get start() { pastBoundaryReads++; return i; }, end: i + 0.5, text: 'past' + i,
+  }));
+  plan.push({ start: 400, end: 408, text: 'overlay' }, { start: 400, end: 403, text: 'first' },
+    { start: 403, end: 407, text: 'second' }, { start: 406, end: 407, text: 'caption' });
+  const getPlan = () => { planLoads++; return plan; };
+  const expectVisible = (...names) => assert.deepEqual([...visible].sort(), names.sort());
+
+  monitor.scrub(getPlan, 402);
+  expectVisible('first', 'overlay');
+  pastBoundaryReads = 0;
+  monitor.scrub(getPlan, 402.25);
+  monitor.scrub(getPlan, 403);
+  expectVisible('overlay', 'second');
+  monitor.scrub(getPlan, 406.5);
+  expectVisible('caption', 'overlay', 'second');
+  assert.equal(pastBoundaryReads, 0, 'successive forward scrubs skipped the 400 finished clips');
+  assert.equal(planLoads, 1);
+  monitor.scrub(getPlan, 402);
+  expectVisible('first', 'overlay');
+  monitor.toggle(plan, 407, -1);
+  expectVisible('overlay');
+  monitor.seek(406);
+  expectVisible('caption', 'overlay', 'second');
+  monitor.seek(402);
+  expectVisible('first', 'overlay');
+  monitor.seek(407.5);
+  expectVisible('overlay');
+  monitor.shuttle(1);
+  monitor.seek(403);
+  expectVisible('overlay', 'second');
+  monitor.updatePlan([{ start: 0, end: 410, text: 'replacement' }]);
+  expectVisible('replacement');
+  monitor.stop();
+  expectVisible();
+});
+
 test('the five organizer operations keep occupied rows and move only out-of-bounds graphics', () => {
   const original = {
     shots: [[{id:'clip'}], [{id:'clip2'}]], ratio:'16:9', resolution:720, narrationMode:'segmented',

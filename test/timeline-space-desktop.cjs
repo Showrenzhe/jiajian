@@ -110,17 +110,19 @@ async function check() {
       const ids = ['time','duration','more','play','quality','zoom','ratio','fullscreen'];
       const capsule = document.querySelector('#player-transport').getBoundingClientRect();
       const stage = document.querySelector('.preview-stage').getBoundingClientRect();
-      return {floating:capsule.bottom <= stage.bottom && capsule.top > stage.top && capsule.width < stage.width,
-        row:rect(document.querySelector('.player-control-row')),
+      return {docked:capsule.top>=stage.bottom-2 && capsule.width>=stage.width-2,
+        row:rect(document.querySelector('.player-control-row')), navigation:rect(document.querySelector('.monitor-navigation')),
+        ratioInMenu:document.querySelector('#player-more-menu').contains(document.querySelector('#player-ratio')),
         controls:ids.map(id=>rect(document.getElementById('player-'+id)))};
     })()`);
     const {row,controls} = layout, play = controls[3];
-    assert.ok(layout.floating, '悬浮控制条位于画面内部且不占满画面宽度');
-    assert.ok(Math.abs(play.x-row.x)<2, '播放图标应位于控制栏正中央');
-    for (const [i,control] of controls.entries()) {
+    assert.ok(layout.docked, '控制条紧邻工程画面底部');
+    assert.ok(Math.abs(play.x-layout.navigation.x)<2 && layout.navigation.left>=row.left && layout.navigation.right<=row.right, '播放图标应位于逐帧导航组中心 '+JSON.stringify(layout));
+    const visible=controls.filter((_,i)=>i!==6 || !layout.ratioInMenu);
+    for (const [i,control] of visible.entries()) {
       assert.ok(control.right>control.left && control.left>=row.left-1 && control.right<=row.right+1, '播放器控件应完整可见');
       assert.ok(Math.abs(control.y-play.y)<2, '时间码、播放键与右侧控件应位于同一行 ' + JSON.stringify(layout));
-      if (i) assert.ok(control.left>=controls[i-1].right-1, '相邻控件不能重叠');
+      if (i) assert.ok(control.left>=visible[i-1].right-1, '相邻控件不能重叠');
     }
   }
   async function ensurePaused(input, beforeValue) {
@@ -160,7 +162,7 @@ async function check() {
     await wait('!!' + q(videoCell), '打开双分镜工程');
     await click(videoCell);
     const duration = q('#player-duration') + '.textContent';
-    await wait(duration + '==="00:00:01:15"', '单条 1.5 秒素材应按 30 fps 显示总帧码');
+    await wait(duration + '==="00:00:03:00"', '主轨点选 1.5 秒素材后保持三秒工程时码');
     const trackMute = '[data-control-key="vis0"] [data-track-action="muted"]';
     await read('window.originalMuteButton=' + q(trackMute) + '; void 0');
     await checkControlSpace(trackMute, 'ariaPressed');
@@ -309,19 +311,19 @@ async function check() {
     const opacity = 'getComputedStyle(' + q('#player-transport') + ').opacity';
     await seek(0);
     await space();
-    await wait(opacity+'==="0"', '播放时闲置控制条应完全淡出');
+    await wait(q('#player-transport')+'.hasAttribute("data-idle") && '+opacity+'==="1"', '播放时浮层进入闲置状态后，停靠控制条保持可见');
     const stagePoint = await read(`(() => {
       const r = document.querySelector('.preview-stage').getBoundingClientRect();
       return {x:r.left + r.width / 2, y:r.top + r.height / 2};
     })()`);
     await send('dispatchMouseEvent', {type:'mouseMoved', ...stagePoint});
-    await wait(opacity+'==="1"', '移动鼠标应唤出播放控制条');
-    await wait(opacity+'==="0"', '鼠标停止移动后继续淡出');
+    await wait(opacity+'==="1"', '移动鼠标后控制条保持可见');
+    await wait(q('#player-transport')+'.hasAttribute("data-idle") && '+opacity+'==="1"', '鼠标停止移动后仍可读工程时钟');
     await win.webContents.debugger.sendCommand('Emulation.setTouchEmulationEnabled',{enabled:true});
     try {
       await send('dispatchTouchEvent', {type:'touchStart',touchPoints:[stagePoint]});
       await send('dispatchTouchEvent', {type:'touchEnd',touchPoints:[]});
-      await wait(opacity+'==="1"', '触摸画面应唤出控制条');
+      await wait(opacity+'==="1"', '触摸画面后仍可用停靠控制条');
     } finally {
       await win.webContents.debugger.sendCommand('Emulation.setTouchEmulationEnabled',{enabled:false});
     }
@@ -329,9 +331,9 @@ async function check() {
     await wait(live+'.paused && '+opacity+'==="1"', '暂停时保持控制条可见');
     await seek(0);
     await space();
-    await wait(opacity+'==="0"', '再次播放也会淡出');
+    await wait(q('#player-transport')+'.hasAttribute("data-idle") && '+opacity+'==="1"', '再次播放后停靠控制条仍可见');
     await read(q('#player-play')+'.focus({focusVisible:true})');
-    await wait(opacity+'==="1"', '键盘焦点应唤出播放控制条');
+    await wait(opacity+'==="1"', '键盘焦点可进入播放控制条');
     await wait(q('#player-transport')+'.hasAttribute("data-idle") && '+opacity+'==="1"', '键盘操作时控制条应持续可见');
     await click('#player-play');
     await wait(live+'.paused', '继续键盘测试前应暂停');

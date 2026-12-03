@@ -1,5 +1,6 @@
 'use strict';
 
+
 const assert = require('node:assert/strict');
 const fs = require('node:fs/promises');
 const os = require('node:os');
@@ -10,7 +11,7 @@ const {launchDesktop} = require('../src/desktop.cjs');
 const {inspectAsset} = require('../src/media.cjs');
 const {saveProject, loadProject} = require('../src/project-format.cjs');
 const {ffmpeg} = require('./fixtures.cjs');
-const {clickVisible} = require('./desktop-input.cjs');
+const {clickVisible, followSystemTheme} = require('./desktop-input.cjs');
 
 app.disableHardwareAcceleration();
 
@@ -32,6 +33,7 @@ async function run() {
   const wc = win.webContents;
   wc.setBackgroundThrottling(false);
   wc.debugger.attach();
+  await followSystemTheme(wc);
   const read = js => wc.executeJavaScript(js,true);
   const send = (method,data) => wc.debugger.sendCommand('Input.'+method,data);
   const q = selector => 'document.querySelector('+JSON.stringify(selector)+')';

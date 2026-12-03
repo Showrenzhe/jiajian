@@ -126,7 +126,7 @@ async function worker(phase, root) {
   } });
   const wc = win.webContents;
   if (!wc.debugger.isAttached()) wc.debugger.attach();
-  const read = code => wc.executeJavaScript(code, true);
+  const read = code => wc.executeJavaScript(code, true).catch(error => {throw new Error(code, {cause:error});});
   const click = selector => read('document.querySelector(' + JSON.stringify(selector) + ').click()');
   const mode = () => read('[document.documentElement.dataset.appearance, document.documentElement.dataset.theme]');
   const expectMode = (preference, effective) => until(async () => {
@@ -137,14 +137,15 @@ async function worker(phase, root) {
   const media = (scheme, motion = 'no-preference') => wc.debugger.sendCommand('Emulation.setEmulatedMedia', {
     features: [{ name: 'prefers-color-scheme', value: scheme }, { name: 'prefers-reduced-motion', value: motion }],
   });
-  const key = async (keyName, code) => {
+  const key = async (keyName, code, modifiers=0) => {
     for (const type of ['keyDown', 'keyUp']) {
-      await wc.debugger.sendCommand('Input.dispatchKeyEvent', { type, key: keyName, code: keyName, windowsVirtualKeyCode: code });
+      await wc.debugger.sendCommand('Input.dispatchKeyEvent', { type, key: keyName, code: keyName, windowsVirtualKeyCode: code, modifiers });
     }
   };
   const settings = async () => {
     await click('#app-settings');
     await until(() => read('document.querySelector("#cloud-settings-dialog").open'), 'Settings should open');
+    await clickVisible(wc, '.studio-settings-pages [data-page="appearance"]');
   };
   const close = async () => {
     await key('Escape', 27);
@@ -189,17 +190,26 @@ async function worker(phase, root) {
     return;
   }
 
-  await expectMode('system', 'light');
+  await expectMode('dark', 'dark');
   await wc.debugger.sendCommand('Emulation.setFocusEmulationEnabled', { enabled: true });
   await media('light', 'reduce');
+  await settings();
+  await click(radio('system'));
+  await expectMode('system', 'light');
+  await close();
   await contrast('#draft-search', 'light');
   await settings();
   assert.deepEqual((await read('Array.from(document.querySelectorAll("#cloud-settings-dialog input[name=appearance]"), n => n.value)')).sort(),
     ['dark', 'light', 'system']);
+  await clickVisible(wc, '.studio-settings-pages [data-page="voice"]');
   assert.equal(await read('document.querySelector("#cloud-settings-base-url").checkVisibility()'), true);
+  await contrast('#cloud-settings-base-url', 'light');
+  await clickVisible(wc, '.studio-settings-pages [data-page="appearance"]');
   await click(radio('dark'));
   await expectMode('dark', 'dark');
+  await clickVisible(wc, '.studio-settings-pages [data-page="voice"]');
   await contrast('#cloud-settings-base-url', 'dark');
+  await clickVisible(wc, '.studio-settings-pages [data-page="appearance"]');
   await media('dark', 'reduce');
   await media('light', 'reduce');
   await delay(100);
@@ -221,10 +231,10 @@ async function worker(phase, root) {
 
   await settings();
   const labels = [
-    '#cloud-settings-title', '#cloud-settings-key-label', '.appearance-options input[value=system] ~ span:last-child',
-    '#app-settings', '#home-heading', '#draft-heading-label', '#draft-status-title', '#cloud-settings-base-url', '#cloud-settings-api-key',
+    '#cloud-settings-title', '.studio-settings-pages [data-page=appearance]', '.appearance-options input[value=system] ~ span:last-child',
+    '#appearance-settings legend', '.studio-settings-close', '#glass-effect', '.glass-effect-field label',
   ];
-  const surfaceIndex = labels.indexOf('#draft-heading-label');
+  const surfaceIndex = labels.indexOf('#appearance-settings legend');
   const expectedInk = {};
   for (const theme of ['dark', 'light']) {
     await click(radio(theme));
@@ -333,7 +343,7 @@ async function worker(phase, root) {
 
   await media('dark', 'reduce');
   await expectMode('system', 'dark');
-  assert.equal(await colorAt('#home-heading', 'color'), expectedInk.dark[labels.indexOf('#home-heading')],
+  assert.equal(await colorAt('#cloud-settings-title', 'color'), expectedInk.dark[labels.indexOf('#cloud-settings-title')],
     'System changes with reduced motion should reach the endpoint immediately');
   await clickVisible(wc, '#tab-script');
   await until(() => read('document.querySelector("#script-title")?.checkVisibility()'), 'Script editor should open');
@@ -386,20 +396,19 @@ async function worker(phase, root) {
   const inspectorLightness = await surfaceLightness('#inspector-panel-subtitles');
   assert.ok(tileLightness > .55 && Math.abs(tileLightness - inspectorLightness) < .25,
     'Light caption swatches should share the inspector palette: ' + [tileLightness, inspectorLightness]);
-  const previewText = '#caption-preview-text';
-  await contrast(previewText, 'light');
-  assert.equal(await colorAt(previewText, 'borderTopWidth'), '0px', 'Preview input should have a flat idle surface');
-  await clickVisible(wc, '#caption-enlarge');
-  await key('Escape', 27);
+  await clickVisible(wc, '#caption-save-preset');
+  const presetName = '#caption-preset-name';
+  await contrast(presetName, 'light');
   await key('Tab', 9);
-  assert.equal(await read('document.activeElement.id'), 'caption-preview-text');
-  assert.equal(await colorAt(previewText, 'outlineStyle'), 'solid', 'Preview input should show keyboard focus');
+  await key('Tab', 9, 8);
+  assert.equal(await read('document.activeElement.id'), 'caption-preset-name');
+  assert.equal(await colorAt(presetName, 'outlineStyle'), 'solid', 'Preset name should show keyboard focus');
   await settings();
   await click(radio('dark'));
   await expectMode('dark', 'dark');
   await close();
   await until(() => read("!document.documentElement.hasAttribute('data-theme-changing')"), 'Dark palette did not settle');
-  await contrast(previewText, 'dark');
+  await contrast(presetName, 'dark');
   await wc.session.flushStorageData();
 }
 

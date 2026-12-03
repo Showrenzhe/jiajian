@@ -6,19 +6,25 @@ window.mountTimelineSelection = function (host, {busy, changed, removed}) {
   const frame = document.createElement('div');
   frame.className = 'timeline-marquee';
   frame.hidden = true;
-  let selected = new Set(), visible = [], gesture, scrollFrame, suppressClick = false;
+  let selected = new Set(), painted = new Set(), visible = [], gesture, scrollFrame, suppressClick = false;
+  const nodesByKey = new Map();
 
   function bind(node, key, remove, boxed = true) {
     entries.set(node, {key, remove, boxed});
     node.dataset.selectable = 'true';
+    node.setAttribute('aria-pressed','false');
   }
   function paint() {
     host.toggleAttribute('data-group-selected', selected.size > 0);
-    for (const node of visible) {
-      const on = selected.has(entries.get(node).key);
-      node.classList.toggle('sequence-marked', on);
-      node.setAttribute('aria-pressed', String(on));
+    for (const key of new Set([...painted,...selected])) {
+      const on=selected.has(key);
+      if(painted.has(key)===on) continue;
+      for(const node of nodesByKey.get(key) ?? []) {
+        node.classList.toggle('sequence-marked',on);
+        node.setAttribute('aria-pressed',String(on));
+      }
     }
+    painted=new Set(selected);
     changed(selected.size);
   }
   function selectOnly(key) {
@@ -27,8 +33,14 @@ window.mountTimelineSelection = function (host, {busy, changed, removed}) {
   }
   function attach(canvas) {
     visible = [...canvas.querySelectorAll('[data-selectable]')].filter(node=>!node.closest('[data-track-locked]'));
-    const current = new Set(visible.map((node) => entries.get(node).key));
-    selected = new Set([...selected].filter((key) => current.has(key)));
+    nodesByKey.clear();
+    for(const node of visible) {
+      const key=entries.get(node).key;
+      const prior=nodesByKey.get(key);
+      if(prior) prior.push(node);else nodesByKey.set(key,[node]);
+    }
+    painted.clear();
+    selected = new Set([...selected].filter((key) => nodesByKey.has(key)));
     canvas.append(frame);
     paint();
   }
@@ -157,7 +169,8 @@ window.mountTimelineSelection = function (host, {busy, changed, removed}) {
     if (event.key==='Escape' && selected.size) {selected.clear();paint();event.preventDefault();}
   });
   return {bind,attach,removeSelection,get size(){return selected.size;},
-    single(){return selected.size===1 ? visible.find(node=>selected.has(entries.get(node).key)) : undefined;},
+    single(){return selected.size===1 ? nodesByKey.get(selected.values().next().value)?.[0] : undefined;},
+    keys(){return selected.values();},
     selectOnly,selectNode(node){selectOnly(entries.get(node)?.key);},
     clear(){finish(true);selected.clear();paint();}};
 };

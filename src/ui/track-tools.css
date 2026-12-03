@@ -92,11 +92,11 @@
 .app-frame[data-mode="montage"] .track-toolbar button.secondary:hover:enabled { background: var(--control); }
 .app-frame[data-mode="montage"] .track-toolbar :is(#track-undo, #track-redo) { min-width: 28px; padding-inline: 5px; }
 .app-frame[data-mode="montage"] :is(#track-playhead, #track-zoom) { cursor: pointer; }
-.app-frame[data-mode="montage"] #timeline-tracks-panel:has(#shots-empty:not([hidden])) {
+.app-frame[data-mode="montage"] #montage-pane:not([data-has-shots]) #timeline-tracks-panel {
   display: flex;
   flex-direction: column;
 }
-.app-frame[data-mode="montage"] #timeline-tracks-panel:has(#shots-empty:not([hidden])) :is(#new-shot-drop, #track-playhead-row) { display: none; }
+.app-frame[data-mode="montage"] #montage-pane:not([data-has-shots]) #timeline-tracks-panel :is(#new-shot-drop, #track-playhead-row) { display: none; }
 .app-frame[data-mode="montage"] #timeline-tracks-panel #shots-empty {
   flex: 1;
   align-content: center;
@@ -183,4 +183,4 @@
   white-space: nowrap;
 }
 #track-more-options .p-switch { grid-column: 1 / -1; min-height: 28px; }
-.app-frame[data-mode="montage"] #montage-pane:has(#shots-empty:not([hidden])) .track-toolbar:has(#track-reset:disabled) #track-more { display: none; }
+.app-frame[data-mode="montage"] #montage-pane:not([data-has-shots]) .track-toolbar:has(#track-reset:disabled) #track-more { display: none; }

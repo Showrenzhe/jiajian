@@ -99,7 +99,6 @@ contextBridge.exposeInMainWorld('workbench', {
   musicLoudness: (id)=>invoke('workbench:music-loudness',id),
   audioWaveform: (id,range)=>invoke('workbench:audio-waveform',{id,range}),
   narrationPauses: ({id,thresholdDb,minSilenceMs})=>invoke('workbench:narration-pauses',{id,thresholdDb,minSilenceMs}),
-  previewSubtitleStyle: (value) => invoke('workbench:subtitle-style-preview',value),
   createForeground: (assetId) => invoke('workbench:foreground', assetId),
   detectPauses: (request) => invoke('workbench:detect-pauses',request),
   processAudio: (request) => invoke('workbench:process-audio',request),
@@ -116,7 +115,8 @@ contextBridge.exposeInMainWorld('workbench', {
   preparePreview: (config, scope) => invoke('workbench:prepare-preview', scope === undefined ? config : { config, scope }),
   renderPreview: (value) => invoke('workbench:render-preview', value),
   /** @param {string} mode @param {object} config @param {object|null} selection @param {ExportOptions} [exportOptions] */
-  export: (mode, config, selection, exportOptions) => invoke('workbench:export', { mode, config, selection, exportOptions }),
+  chooseExportDirectory: () => invoke('workbench:choose-export-directory'),
+  export: (mode, config, selection, exportOptions, outputGrant) => invoke('workbench:export', { mode, config, selection, exportOptions, outputGrant }),
   /** @returns {Promise<{batches:ExportQueueSummary[], unreadable:number}>} */
   getExportQueue: () => invoke('workbench:get-export-queue'),
   resumeExportQueue: ({ id }) => invoke('workbench:resume-export-queue', { id }),

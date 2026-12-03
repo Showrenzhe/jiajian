@@ -42,7 +42,7 @@ async function run() {
   }
   const open = async () => {
     await click('#app-settings');
-    await click('#performance-settings summary');
+    await click('.studio-settings-pages [data-page="performance"]');
     await wait(() => js('!document.querySelector("#performance-options").disabled'), '性能设置应加载完成');
     await js('Promise.all(document.querySelector("#cloud-settings-dialog").getAnimations({subtree:true}).map(a=>a.finished.catch(()=>{})))');
   };
@@ -75,7 +75,7 @@ async function run() {
     assert.equal((await read()).location, before.location);
     await click('#performance-folder');
     await wait(async () => (await read()).location.startsWith(chosen), '显示实际设置的目录');
-    await click('#cloud-settings-cancel');
+    await click('.studio-settings-close');
     const url = await js("(async()=>{const result=await workbench.pick('video',1); return await workbench.trackProxy(result.assets[0].id)})()");
     assert.match(url, /^sd-workbench:/);
     await open();
@@ -94,7 +94,7 @@ async function run() {
     await wait(async () => (await read()).bytes === 0, '清理后占用应归零');
     assert.equal(await fs.readFile(unrelated, 'utf8'), 'keep');
     await wait(() => js('document.querySelector("#performance-size").textContent.includes("0 B")'), '界面同步显示占用');
-    await click('#cloud-settings-cancel');
+    await click('.studio-settings-close');
     await js("workbench.savePerformanceSettings({defaultProxy:true})");
     await js("(async()=>{const result=await workbench.pick('video',1); return workbench.trackProxy(result.assets[0].id)})()");
     const [proxyFile] = (await fs.readdir(cached.location)).filter(name => /^jj-[a-f0-9]{64}\.mp4$/.test(name));

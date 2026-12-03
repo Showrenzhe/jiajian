@@ -10,7 +10,7 @@ const { app, nativeImage } = require('electron');
 const { launchDesktop } = require('../src/desktop.cjs');
 const { inspectAsset } = require('../src/media.cjs');
 const { saveProject } = require('../src/project-format.cjs');
-const { clickVisible } = require('./desktop-input.cjs');
+const { clickVisible, openExportSheet, closeExportSheet } = require('./desktop-input.cjs');
 const { ffmpeg, normalizationFixture } = require('./fixtures.cjs');
 
 app.disableHardwareAcceleration();
@@ -64,7 +64,7 @@ async function makeProject(root) {
 // Runs in the page with its real, paused composition player. Target frame centers
 // avoid inclusive/exclusive rounding at a boundary. seeked makes drawImage use the new frame.
 async function samplePlayer(frame, fps, width, height) {
-  const video = document.getElementById('preview');
+  const video = document.getElementById('ce-player');
   video.pause();
   await new Promise((resolve, reject) => {
     const timeout = setTimeout(() => reject(new Error('预览定位超时，第 ' + frame + ' 帧')), 5000);
@@ -104,11 +104,12 @@ async function render(root, profile, projects) {
   }
   await click('#home-open-project');
   await wait("document.querySelector('#notice').textContent.includes('已打开工程') && !document.querySelector('#prepare-preview').disabled", '打开黄金帧工程');
+  await openExportSheet(contents,click);
   await click('#prepare-preview');
   await wait("document.querySelector('.preview-composition') && !document.querySelector('.preview-composition').disabled", '生成组合');
   await click('.preview-composition');
-  await wait("document.querySelector('#preview-name').textContent === '混剪预览 1' && document.querySelector('#preview').readyState >= 2", '播放器解码成片预览');
-  const geometry = await js("((v) => [v.videoWidth, v.videoHeight, Math.round(v.duration * 30)])(document.querySelector('#preview'))");
+  await wait("document.querySelector('#ce-monitor').textContent === '当前组合 1' && document.querySelector('#ce-player').readyState >= 2", '播放器解码成片预览');
+  const geometry = await js("((v) => [v.videoWidth, v.videoHeight, Math.round(v.duration * 30)])(document.querySelector('#ce-player'))");
   assert.deepEqual(geometry, [1280, 720, smoke ? 24 : 36], '预览画幅与帧数');
   const frames = [];
   for (const [label, frame] of smoke ? samples.slice(0, 1) : samples) {
@@ -117,15 +118,18 @@ async function render(root, profile, projects) {
   }
   let previewFile;
   if (!smoke) {
-    const response = await contents.session.fetch(await js("document.querySelector('#preview').currentSrc"));
+    const response = await contents.session.fetch(await js("document.querySelector('#ce-player').currentSrc"));
     assert.equal(response.status, 200, '读取与播放器同一个合成资源供音频比较');
     previewFile = path.join(root, 'preview.mp4');
     await fs.writeFile(previewFile, Buffer.from(await response.arrayBuffer()));
   }
   if (shiftTransition) {
-    await click('#open-project');
+    await closeExportSheet(contents,click);
+    await click('[data-menu="file"]');
+    await click('#studio-command-menu [role="menuitem"]:nth-child(2)');
     await wait("document.querySelector('#project-status').textContent.includes('转场多一帧') && !document.querySelector('#start-export').disabled", '打开单帧偏差工程');
   }
+  await openExportSheet(contents,click);
   await click('#start-export');
   await wait("document.querySelector('#output-status').textContent.includes('已保存 1 条')", '导出正式 MP4');
   const files = (await fs.readdir(output)).filter(name => name.endsWith('.mp4'));

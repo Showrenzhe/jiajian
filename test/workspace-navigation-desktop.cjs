@@ -7,7 +7,7 @@ const path = require('node:path');
 const { setTimeout: delay } = require('node:timers/promises');
 const { app } = require('electron');
 const { launchDesktop } = require('../src/desktop.cjs');
-const { clickVisible } = require('./desktop-input.cjs');
+const { clickVisible, clickStudioCommand } = require('./desktop-input.cjs');
 const { ffmpeg } = require('./fixtures.cjs');
 
 app.disableHardwareAcceleration();
@@ -35,6 +35,12 @@ async function run() {
   const read = code => wc.executeJavaScript(code, true);
   const click = selector => clickVisible(wc, selector);
   const current = "(document.querySelector('.app-frame').dataset.mode)";
+  async function home() {
+    const mode = await read(current);
+    if (mode === 'montage') await clickStudioCommand('file', 'title-home', click);
+    else if (mode === 'drafts') await click('#tab-home');
+    else await click('#title-home');
+  }
   const frame = 'document.documentElement';
   const arrival = frame + ".getAnimations({subtree:true}).filter(a => a.animationName === 'workspace-depart')";
   const media = (motion, colors = 'none') => wc.debugger.sendCommand('Emulation.setEmulatedMedia', {
@@ -108,15 +114,15 @@ async function run() {
 
     await click('#home-create');
     await wait(current + " === 'montage'", '新建应进入剪辑台');
-    assert.equal(await read('document.activeElement.id'), 'workflow-title');
+    assert.equal(await read('document.activeElement.id'), 'materials-heading');
     const oldOpacity = await midpoint();
     assert.ok(oldOpacity > .2 && oldOpacity < .8);
     assert.ok(await read("document.querySelector('#editor-workspace').checkVisibility({opacityProperty:true})"));
     await capture('02-editor-arriving');
-    await click('#title-home');
+    await home();
     await wait(current + " === 'home'", '过渡途中返回应正常生效');
     await midpoint();
-    assert.equal(await read('document.activeElement.id'), 'home-heading');
+    assert.equal(await read('document.activeElement.id'), 'draft-heading');
     await capture('03-home-returning');
     await media('reduce');
     await wait(arrival + '.length === 0', '开启减少动态应立即停止正在播放的动画');
@@ -136,7 +142,7 @@ async function run() {
     await quickSave('本地草稿已保存');
     assert.equal(await read('(async () => (await window.workbench.listDrafts()).length)()'), 1, '空工程首次快速保存应生成一份真实草稿');
     assert.equal(savePickerCalls, 0);
-    await click('#title-home');
+    await home();
     await media('no-preference', 'active');
     await click('#home-create');
     await wait(current + " === 'montage'", '强制色下应直接进入');
@@ -146,20 +152,20 @@ async function run() {
     pick = movie;
     await click('#empty-import-visual');
     await wait("document.querySelector('#shots .asset') && !document.querySelector('#save-project').disabled", '应能立即导入视频');
-    await click('#save-project');
+    await clickStudioCommand('file','save-project',click);
     await wait("!document.querySelector('#save-project').disabled", '应保存真实工程');
     await fs.access(project);
     await setFps(24);
     await quickSave('工程已保存');
     assert.equal(await fileFps(), 24);
     cancelSave = true;
-    await click('#save-project');
+    await clickStudioCommand('file','save-project',click);
     await wait("!document.querySelector('#save-project').disabled", '取消另存后应恢复编辑');
     await setFps(25);
     await quickSave('工程已保存');
     assert.equal(await fileFps(), 25, '取消另存保留已绑定文件');
     assert.equal(savePickerCalls, 2, '两次快速保存应直接写入原工程');
-    await click('#title-home');
+    await home();
     const movieDraft = '.draft-open[title="剪辑样片"]';
     await wait("document.querySelector('" + movieDraft + " .draft-cover img')?.naturalWidth > 0", '首页应载入草稿的真实视频封面');
     await click(movieDraft);
@@ -170,12 +176,12 @@ async function run() {
     await setFps(60);
     await quickSave('本地草稿已保存');
     assert.equal(await fileFps(), 25, '从草稿打开后不能写回先前绑定的文件');
-    await click('#title-home');
+    await home();
     await wait(current + " === 'home' && !document.querySelector('.draft-cover-transition')", '返回时应清理草稿封面过渡');
     pick = project;
     await click('#home-open-project');
     await wait(current + " === 'montage' && originalPlayer.readyState >= 2", '打开磁盘工程后原始视频应可解码');
-    assert.equal(await read('document.activeElement.id'), 'workflow-title');
+    assert.equal(await read('document.activeElement.id'), 'materials-heading');
     assert.ok(await read("originalPlayer === document.querySelector('#preview') && document.querySelectorAll('#preview').length === 1"));
     await wait(arrival + '.length === 0', '动画结束后页面应恢复稳定');
     await setFps(30);
@@ -190,13 +196,13 @@ async function run() {
     await quickSave('工程已保存');
     await capture('04-project-open');
     await media('reduce');
-    await click('#title-home');
+    await home();
     await click('#home-create');
     await setFps(60);
     await quickSave('本地草稿已保存');
     assert.equal(await fileFps(), 30, '新建工程应解除原文件绑定');
     assert.equal(savePickerCalls, 2);
-    await click('#title-home');
+    await home();
     win.setSize(850, 600);
     await wait('innerWidth <= 850', '窗口应缩小至支持的最小宽度');
     const focused = selector => read('document.activeElement.matches(' + JSON.stringify(selector) + ')');
@@ -214,6 +220,7 @@ async function run() {
         return left >= 0 && right <= innerWidth && top >= 0 && bottom <= innerHeight && document.activeElement.contains(hit);
       })()`), '恢复焦点的入口应在小窗口内可见');
     }
+    if (!await read("document.querySelector('.studio-more').open")) await click('.studio-more summary');
     await click('[data-workflow=tasks]');
     await wait(current + " === 'workflow'", '应打开任务中心');
     assert.ok(await focused('#service-title'));
@@ -227,7 +234,7 @@ async function run() {
     })()`);
     assert.equal(await read(current), 'drafts', '迟到的创作服务响应不应覆盖最后一次导航');
     assert.ok(await focused('#draft-heading'));
-    await click('#title-home');
+    await home();
     await click('#tab-script');
     await click('.script-dialogue');
     await wc.insertText('导航回归台词');

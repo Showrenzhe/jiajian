@@ -10,6 +10,7 @@ const { promisify } = require('node:util');
 const { normalizeSubtitles, parseSubtitles } = require('./subtitles.cjs');
 const { layoutCues, normalizeLayout, groupByShot } = require('./ui/caption-layout.js');
 const { captionFilename, captionFilter, writeCaptionTrack } = require('./caption-render.cjs');
+const { playbackRanges } = require('./ui/timeline-pieces.js');
 const { normalizeShotSettings, normalizePictureRanges, normalizeSegmentVoiceCuts, sliceSource } = require('./shot-timing.cjs');
 const { candidateVideoLanes, pictureSpan, emptyVideoCells, usesPlacedVideoSource, soloLaneSequence, joinedVideoSequence, videoGroupLeaders, normalizeVideoGaps, placedVideoSpeed, minVideoSpeed } = require('./ui/track-tools.js');
 const trackControls = require('./ui/track-controls.js');
@@ -792,7 +793,7 @@ function planMontage(config, catalog, random = undefined, batchLimit = maxMontag
       if (clip?.enabled === false || !trackControls.participates(controls,'vis'+lanes[candidateIndex])) return [];
       const asset = requireAsset(catalog, clip?.id, 'video', 'image');
       const volume = clip.volume === undefined ? 1 : requireNumber(clip.volume, 0, 100, `${asset.name} 的原声音量`) / 100;
-      const ranges = clip.ranges === undefined ? undefined : normalizePictureRanges(clip.ranges, clip.start, clip.end);
+      const ranges = clip.ranges === undefined ? undefined : playbackRanges(normalizePictureRanges(clip.ranges, clip.start, clip.end));
       const layers = clip.layers === undefined ? {} : {
         layers: normalizeLayers(clip.layers, checkLayerAsset).filter(layer=>trackControls.participates(controls, trackControls.layerKey(layer))),
       };

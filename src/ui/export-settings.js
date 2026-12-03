@@ -197,6 +197,17 @@ window.mountExportSettings = ({ api, projectFormat, previewAvailable, preview, f
     refreshQueue,
     message,
     progress,
+    async loadOptions() {
+      settings=await api.getExportSettings();
+      return settings;
+    },
+    async changeOptions(patch) {
+      const current=settings ?? await api.getExportSettings();
+      const next=await api.saveExportSettings({...current,...patch});
+      settings=next;
+      if(current.preset!==next.preset || current.encoder!==next.encoder) formatChanged();
+      return next;
+    },
     get options() {
       return settings && { preset: settings.preset, encoder: settings.encoder };
     },

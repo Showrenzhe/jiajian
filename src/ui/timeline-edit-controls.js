@@ -61,6 +61,7 @@ function mountTimelineEditControls({ctx, dialog, time, duration, fps, seek, sour
     const button = document.createElement('button');
     button.type = 'button';
     button.id = id;
+    presentEditorCommand(button,id);
     button.className = 'secondary';
     button.textContent = id === 'timeline-snap' ? labels.snap : registry.get(id).title;
     button.addEventListener('click', () => {

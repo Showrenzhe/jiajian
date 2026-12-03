@@ -205,10 +205,7 @@ function measuredNarration(asset, jobs) {
     record.promise=api.narrationPauses({id:asset.id,thresholdDb,minSilenceMs}).then(pauses=>{
       if (!Array.isArray(pauses)) return false;
       record.pauses=pauses;
-      if (narrationMeasurements.get(asset)===record) {
-        timeline?.refresh();
-        if (timeline?.draftState() && !timeline.isDraftPlaying()) timeline.refreshMonitoring();
-      }
+      if (narrationMeasurements.get(asset)===record) timeline?.refreshMeasuredNarration();
       return true;
     }).catch(()=>false).then(ok=>{record.done=true;return ok;});
   }
@@ -222,6 +219,27 @@ let subtitles = null;
 let mode = 'home';
 let operation = '';
 let selected;
+let auditionClip;
+let auditionOrigin;
+function monitorClip() { return auditionClip ?? selected; }
+function beginAudition() {
+  auditionOrigin ??= {time:timeline?.playheadTime ?? 0, project:Boolean(shots.length),
+    tab:document.querySelector('#inspector-tabs [aria-selected="true"]')};
+  timeline?.stopDraftPlayback();
+}
+function leaveAudition(restore=true) {
+  if (!auditionOrigin) return;
+  const origin=auditionOrigin;
+  auditionOrigin=auditionClip=undefined;
+  materialPreviewRequest++;
+  player.pause();
+  document.getElementById('return-to-edit')?.setAttribute('hidden','');
+  if (selected && !selected.asset.missing && trackShot()) preview(selected,'轨道预览',undefined,false,true);
+  else clearPreview();
+  if(origin.tab && origin.tab.ariaSelected!=='true') activateInspectorTab(origin.tab);
+  if (restore && origin.project && timeline?.canPlayDraft()) timeline.seekEditorTime(origin.time);
+}
+
 let trackPreviewClock;
 let proxyResume;
 let projectProxyEnabled = true;
@@ -251,35 +269,29 @@ let cloudTtsSettingsDialog;
 const player = $('#preview');
 const still = $('#still-preview');
 const previewHandoff = createPreviewFrameHandoff(player.closest('.preview-stage'));
-const captionInspector = window.mountCaptionInspector({
-  api, player, still,
-  sourceCue: () => {
-    const segmented = $('#narration-mode').value === 'segmented';
-    const voice = segmented
-      ? shots.flatMap((shot)=>segmentNarrations.get(shot) ?? []).map((asset)=>narrationCaptions.get(asset?.id)).find(Boolean)
-      : subtitles || narrationCaptions.get(narration?.id) || extraWholeTracks.map((row)=>row.subtitles || narrationCaptions.get(row.narration?.id)).find(Boolean);
-    const source = selected?.videoSubtitles || voice || shots.flat().find((clip)=>clip.videoSubtitles)?.videoSubtitles || {cues:timelineCaptions};
-    return typeof source === 'string' ? {text:source} : source?.cues?.[0];
-  },
-});
+const captionInspector = window.mountCaptionInspector();
 const playerTools = window.mountPlayerTools({
-  panel: $('.editor-player'), getClip: () => selected, isEditor: () => mode === 'montage',
+  panel: $('.editor-player'), getClip: monitorClip, isEditor: () => mode === 'montage',
   getTrackClock: () => trackPreviewClock, seekTrackSource: seekTimelineVideo,
-  isLibraryVideo: () => $('#preview-heading').textContent === '素材预览' && selected?.asset.kind === 'video',
+  isLibraryVideo: () => $('#preview-heading').textContent === '素材预览' && monitorClip()?.asset.kind === 'video',
   isTrack: () => $('#preview-heading').textContent === '轨道预览', validClip, notify: say,
-  onImageTime:(clip,time)=>timeline?.syncPlayer(clip,time),
+  onImageTime:(clip,time)=>{if(!auditionOrigin) timeline?.syncPlayer(clip,time);},
   getDraft:()=>timeline?.draftState(),
-  getIdleDraft:()=>!operation && mode==='montage' && !selected && timeline
+  getIdleDraft:()=>!operation && mode==='montage' && !monitorClip() && timeline
     ? {time:timeline.playheadTime,end:timeline.draftDuration()} : null,
   toggleDraft:()=>toggleTimelinePlayback(),
-  seekDraft:time=>timeline?.seekDraft(time),
+  seekDraft:time=>timeline?.seekEditorTime(time),
   canProxy:canProxyPreview, changeQuality:changePreviewQuality,
 });
 const notice = $('#notice');
 const countField = $('#count');
+let preferredBatchCount;
 
 const activateInspectorTab = setupTabs($('#inspector-tabs'), () => updateMontageSteps());
-const activateTimelineTab = setupTabs($('.timeline-header [role="tablist"]'), updateTrackScrollbar);
+const activateTimelineTab = setupTabs($('.timeline-header [role="tablist"]'), () => {
+  $('#montage-pane').toggleAttribute('data-tracks-hidden',$('#timeline-tracks-panel').hidden);
+  updateTrackScrollbar();
+});
 const shotViewport = $('#shots');
 const visualTrackLane = $('#visual-track-lane');
 const narrationTrackLane = $('#narration-track-lane');
@@ -415,6 +427,7 @@ const draftAutosave = window.createDraftAutosave({
   },
 });
 api.onBeforeDraftClose(async (purpose, awaitDecision) => {
+  startupProjectSettings.commitPending();
   if (cutEditor?.dirty()) {
     if (purpose === 'update') throw new Error('请先应用或放弃当前片段的裁剪，再重启更新。');
     await awaitDecision();
@@ -474,7 +487,8 @@ bindWheelZoom(materialPanel, (levelAfter, event) => {
   materialPanel.style.setProperty('--material-tile-width', `${targetWidth}px`);
   if (tile) {
     const after = tile.getBoundingClientRect();
-    materialPanel.scrollTop += after.top + fraction * after.height - event.clientY;
+    const scrollView = materialList.closest('.studio-library-content') || materialPanel;
+    scrollView.scrollTop += after.top + fraction * after.height - event.clientY;
   }
 });
 const materialItems = new WeakMap();
@@ -590,6 +604,7 @@ function validClip(clip) {
 }
 
 function seekPreview() {
+  const selected=monitorClip();
   if (selected && selected.asset.kind !== 'image' && player.readyState >= 1 && validClip(selected)) {
     player.currentTime = trackPreviewClock?.sourceAt(0) ?? selected.start;
   }
@@ -684,7 +699,7 @@ function switchPreviewSource(clip, url, proxy, original=false) {
 
 async function loadPreviewProxy(clip, request, reduced) {
   const url = await previewProxy(clip.asset,reduced)?.catch(()=>null);
-  if (selected !== clip || materialPreviewRequest !== request) return;
+  if (monitorClip() !== clip || materialPreviewRequest !== request) return;
   if (url) switchPreviewSource(clip,url,true,!reduced);
   else if ($('#player-quality').value === 'proxy') say('此素材当前使用原画预览。');
 }
@@ -692,7 +707,7 @@ async function loadPreviewProxy(clip, request, reduced) {
 function changePreviewQuality() {
   const draft = timeline?.draftState();
   if (draft) timeline.seekDraft(draft.time,true);
-  const clip = selected;
+  const clip = monitorClip();
   if (!canProxyPreview(clip?.asset) && !needsNormalizedPreview(clip?.asset)) return;
   const request = ++materialPreviewRequest;
   const reduced=usePreviewProxy(clip.asset,$('#preview-heading').textContent === '轨道预览');
@@ -700,9 +715,9 @@ function changePreviewQuality() {
   else switchPreviewSource(clip,clip.asset.url,false);
 }
 
-function preview(clip, heading, materialId) {
+function preview(clip, heading, materialId, audition=false, restoreMonitor=false) {
   if (clip.asset.missing) {
-    clearPreview();
+    if(!audition) clearPreview();
     say('素材缺失，请在素材库的缺失清单中重新定位。');
     return;
   }
@@ -710,7 +725,15 @@ function preview(clip, heading, materialId) {
   proxyResume = undefined;
   pendingTimelineSeek = undefined;
   previewedMaterial = materialId;
-  selected = clip;
+  if (audition) {
+    beginAudition();
+    auditionClip=clip;
+  } else {
+    auditionClip=auditionOrigin=undefined;
+    selected=clip;
+  }
+  const back=document.getElementById('return-to-edit');
+  if(back) back.hidden=!audition;
   heading ??= mode === 'montage' && trackShot() ? '轨道预览' : '素材预览';
   const holdPicture = heading === '轨道预览' && clip.asset.kind !== 'audio';
   if (holdPicture) {
@@ -745,13 +768,13 @@ function preview(clip, heading, materialId) {
   $('#preview-name').hidden = false;
   $('.preview-readout-name').textContent = clip.asset.name;
   updatePreviewTimecode(isImage || trackPreviewClock ? 0 : clip.start);
-  if (mode === 'montage' && heading !== '成片预览' && $('#inspector-tab-visual').ariaSelected!=='true') activateInspectorTab($('#inspector-tab-visual'));
+  if (mode === 'montage' && !audition && !restoreMonitor && heading !== '成片预览' && $('#inspector-tab-visual').ariaSelected!=='true') activateInspectorTab($('#inspector-tab-visual'));
   playerTools.reset();
-  timeline?.selectClip(clip);
+  if(!audition && !restoreMonitor) timeline?.selectClip(clip);
   const previousMaterial=locatedMaterial;
   locatedMaterial = heading === '素材预览' ? clip.asset.sourceKey ?? clip.asset.id : undefined;
   if(locatedMaterial || previousMaterial) {
-    timeline?.locateMaterial(locatedMaterial, Boolean(locatedMaterial));
+    timeline?.locateMaterial(locatedMaterial, !audition && Boolean(locatedMaterial));
     for (const row of visualTrackLane.querySelectorAll('[data-clip-source]')) {
       row.classList.toggle('material-instance', row.dataset.clipSource === locatedMaterial);
     }
@@ -762,7 +785,7 @@ function preview(clip, heading, materialId) {
       card.classList.toggle('material-shot', Boolean(match));
       if (match && !firstShot) firstShot = card;
     }
-    if (firstShot && shotViewport.clientWidth) {
+    if (!audition && firstShot && shotViewport.clientWidth) {
       const area = shotViewport.getBoundingClientRect(), rect = firstShot.getBoundingClientRect();
       if (rect.left < area.left || rect.left >= area.right) shotViewport.scrollLeft += rect.left - area.left;
     }
@@ -773,6 +796,8 @@ function preview(clip, heading, materialId) {
 }
 
 function clearPreview() {
+  auditionClip=auditionOrigin=undefined;
+  document.getElementById('return-to-edit')?.setAttribute('hidden','');
   previewHandoff.clear(player.parentElement);
   materialPreviewRequest += 1;
   proxyResume = undefined;
@@ -802,6 +827,7 @@ function clearPreview() {
 }
 
 player.addEventListener('loadedmetadata', () => {
+  const selected=monitorClip();
   if (player.currentSrc !== player.src) return;
   if (!player.hidden) setPreviewAspect(player.videoWidth, player.videoHeight);
   player.playbackRate = window.nativeVideoRate(trackPreviewClock?.rate ?? selected?.speed);
@@ -822,6 +848,7 @@ still.addEventListener('load', () => {
   if (!still.hidden) setPreviewAspect(still.naturalWidth, still.naturalHeight);
 });
 player.addEventListener('seeked', () => {
+  const selected=monitorClip();
   if(pendingTimelineSeek && pendingTimelineSeek.clip===selected && player.currentSrc===player.getAttribute('src')) {
     seekTimelineVideo(selected,pendingTimelineSeek.time,pendingTimelineSeek.holdFrame);
   }
@@ -829,9 +856,11 @@ player.addEventListener('seeked', () => {
   updateTrackPlayhead();
 });
 player.addEventListener('play', () => {
+  const selected=monitorClip();
   if (selected && (player.currentTime < selected.start || player.currentTime >= (trackPreviewClock?.sourceEnd ?? selected.end))) seekPreview();
 });
 player.addEventListener('timeupdate', () => {
+  const selected=monitorClip();
   const end=trackPreviewClock?.sourceEnd ?? selected?.end;
   if (selected?.asset.kind==='video' && !player.paused && player.currentTime>=end) {
     player.pause();
@@ -841,6 +870,7 @@ player.addEventListener('timeupdate', () => {
   updateTrackPlayhead();
 });
 function updatePreviewTimecode(seconds) {
+  const selected=monitorClip();
   const milliseconds = Math.max(0, Math.round((seconds || 0) * 1000));
   const whole = Math.floor(milliseconds / 1000);
   const minutes = String(Math.floor(whole / 60)).padStart(2, '0');
@@ -849,6 +879,7 @@ function updatePreviewTimecode(seconds) {
   $('.preview-timecode').textContent = selected?.asset.kind === 'image' ? '图片' : `${minutes}:${remainder}.${fraction}`;
 }
 function previewError(kind, element) {
+  const selected=monitorClip();
   if (selected?.asset.kind !== kind) return;
   if (kind === 'video' && player.dataset.proxyFor === selected.asset.id) {
     const clip = selected, url = clip.asset.url;
@@ -868,7 +899,7 @@ function previewError(kind, element) {
   playerTools.sync();
 }
 
-player.addEventListener('error', () => previewError(selected?.asset.kind === 'audio' ? 'audio' : 'video', player));
+player.addEventListener('error', () => previewError(monitorClip()?.asset.kind === 'audio' ? 'audio' : 'video', player));
 still.addEventListener('error', () => previewError('image', still));
 
 function template(id) {
@@ -1330,6 +1361,7 @@ function renderLists() {
   narrationTrackLane.replaceChildren(narrationTrackLane.firstElementChild, ...shots.map(segmentNarrationPanel));
   $('#audio-list').replaceChildren(...audioTargets.map((clip) => assetRow(clip, audioTargets, false)));
   $('#shots-empty').hidden = shots.length > 0;
+  $('#montage-pane').toggleAttribute('data-has-shots',shots.length > 0);
   $('#tracks-expand-all').disabled = $('#tracks-collapse-all').disabled = !shots.length && !attachedScript;
   $('#audio-empty').hidden = audioTargets.length > 0;
   $('#shot-summary').textContent = `${shots.length} 组`;
@@ -1601,7 +1633,7 @@ function selectMaterial(item, checked) {
   updateMaterialBatchControls();
 }
 
-function browseMaterial(tile, key) {
+function browseMaterial(tile, key, extend=false) {
   const rows = materialList.children;
   const index = Array.prototype.indexOf.call(rows, tile.parentElement);
   const columns = getComputedStyle(materialList).gridTemplateColumns.split(' ').length;
@@ -1621,6 +1653,8 @@ function browseMaterial(tile, key) {
   const neighbor = rows[next]?.querySelector('.material-tile');
   if (!neighbor || (neighbor === tile && tile.getAttribute('aria-pressed') === 'true')) return;
   neighbor.focus();
+  if (extend) { selectVisibleMaterials(neighbor, tile); return; }
+  materialSelectionAnchor=neighbor.dataset.materialId;
   previewLibraryMaterial(materialItems.get(neighbor), neighbor);
 }
 
@@ -1636,6 +1670,7 @@ function handlePreviewKey(event) {
     browseMaterial(target, key);
     return;
   }
+  const selected = monitorClip();
   if (!selected || selected.asset.kind === 'image' || !validClip(selected) || player.hidden || player.error) return;
   if (!(mode === 'audio' && target === document.body) && trackPreviewButtons.get(target) !== selected
       && (!material || material.id !== (previewedMaterial ?? originalMaterial(selected).id))
@@ -1662,7 +1697,8 @@ function materialPoint(clientX, clientY) {
 function startMaterialMarquee(event) {
   if (event.button !== 0 || event.pointerType !== 'mouse' || operation || materialSelectionDrag || !materialList.childElementCount) return;
   const { target, clientX, clientY, pointerId, ctrlKey, metaKey } = event;
-  if (target !== materialPanel && (!materialList.contains(target) || target.closest('button, input'))) return;
+  const scrollView = materialList.closest('.studio-library-content');
+  if (target !== materialPanel && target !== scrollView && (!materialList.contains(target) || target.closest('button, input'))) return;
   if (clientY < materialList.getBoundingClientRect().top) return;
   event.preventDefault();
   materialSelectionDrag = {
@@ -1860,6 +1896,7 @@ function applyLibraryRemoval({folder}, {managed, keys, matches, videoIds, count,
     }
   }
   if (folder) materialBrowseRequest += 1;
+  if (auditionClip && matches(originalMaterial(auditionClip))) leaveAudition();
   if (selected && matches(originalMaterial(selected)) && (videoIds.has(originalMaterial(selected).id) || $('#preview-heading').textContent === '素材预览')) clearPreview();
   selectedMaterials.clear();
   renderLists();
@@ -1870,6 +1907,11 @@ function applyLibraryRemoval({folder}, {managed, keys, matches, videoIds, count,
 
 function showMaterialMenu(target, x, y) {
   materialMenuTarget = target;
+  const chooseTarget=$('#material-context-target');
+  if(chooseTarget) {
+    chooseTarget.hidden=Boolean(target.folder) || !target.items.every(item=>['video','image'].includes(item.kind) && !item.clip?.asset.missing);
+    chooseTarget.disabled=!canPlaceMaterial();
+  }
   $('#material-context-rename').hidden = !target.folder;
   const remove = $('#material-context-remove');
   const removeTitle = commandRegistry.get(remove.id).titleFor({libraryTarget:target});
@@ -2187,10 +2229,10 @@ async function addMaterialFolder() {
 
 function showLibraryPreview(asset, id, autoplay) {
   const clip = candidate(asset);
-  preview(clip, '素材预览', id);
+  preview(clip, '素材预览', id, mode==='montage');
   if (autoplay && asset.kind !== 'image') {
     player.play().catch(error => {
-      if (selected === clip && error.name !== 'AbortError') materialMessage('播放器未能播放此素材。');
+      if (monitorClip() === clip && error.name !== 'AbortError') materialMessage('播放器未能播放此素材。');
     });
   }
 }
@@ -2355,6 +2397,7 @@ async function addLibraryMaterials(items, shot, targetIndex, targetLane, videoSl
     // The storyboard strip and card view identify a shot but have no timeline cell.
     const shotSlot=droppedOnShot && shot && !videoSlot ? shotVideoSlot(shot) : undefined;
     if(!await fitDroppedClips(clips,shot,videoSlot ?? shotSlot)) return;
+    if (shot && !shots.includes(shot)) throw Error('原目标分镜已移除，请重新选择。');
     const remaining = maxCandidates - (shot?.length ?? 0);
     if (clips.length > remaining) throw new Error(`该分镜还可添加 ${remaining} 条候选，请减少所选素材。`);
     for (const { asset } of clips) editAssets.set(asset.id, asset);
@@ -2395,7 +2438,7 @@ function chooseMaterialTarget(items) {
   if (firstAvailable < 0) return;
   target.replaceChildren(...options);
   target.selectedIndex = firstAvailable;
-  materialToAdd = items;
+  materialToAdd = {items,targets:shots.slice()};
   $('#material-add-name').textContent = items.length === 1 ? items[0].name : `${items.length} 项素材将加入同一个分镜。`;
   $('#material-add-dialog').showModal();
   target.focus();
@@ -2475,6 +2518,7 @@ function updateTrackPlayhead(ready=selected?.asset.kind==='video' && player.read
 
 let speedInspectorClip, speedInspectorValue;
 function updateTrackSelection() {
+  window.syncConcatInspector?.();
   const shot = trackShot();
   const row = shot ? clipRows.get(selected) : undefined;
   if (row !== selectedTrackRow) {
@@ -2483,7 +2527,7 @@ function updateTrackSelection() {
     selectedTrackRow = row;
   }
   const video = shot && selected.asset.kind === 'video' && validClip(selected);
-  const ready = video && player.readyState >= 1 && !player.error;
+  const ready = video && !auditionOrigin && player.readyState >= 1 && !player.error;
   const busy = Boolean(operation);
   const locked=videoLocked(shot,selected);
   const canSlice = video && !locked && shot.length === 1 && shots.length < maxShots;
@@ -2527,6 +2571,7 @@ function updateTrackSelection() {
   $('.player-picture').toggleAttribute('data-track-hidden', Boolean(trackPreview && !window.trackControls.allows(controls,key,'visual')));
   player.volume = target && trackPreview ? (keepAudio && !target.sourceMuted && !mutedVideoTracks.has(lane) && window.trackControls.allows(controls,key,'audio') ? target.volume / 100 : 0) : 1;
   $('#track-volume-apply').disabled = busy || !target || !(volume.valueAsNumber >= 0 && volume.valueAsNumber <= 100);
+  paintMarkedVolume();
 }
 
 $('#track-speed-manual').addEventListener('click',()=>{
@@ -2560,6 +2605,7 @@ $('#track-speed-auto').addEventListener('click',async()=>{
 });
 
 function applyTrackVolume() {
+  if (applyMarkedVolume()) return;
   const shot = trackShot();
   const volume = $('#track-volume').valueAsNumber;
   if (operation || !shot || !selected.asset.hasAudio || !(volume >= 0 && volume <= 100)) return;
@@ -2673,9 +2719,11 @@ function changeHistory(action) {
   const config = action === 'reset' ? editBaseline : editHistory[action]();
   if (!config) return;
   workspaceToast.dismissUndo();
+  const trackFocus=timeline?.capturePieceFocus();
   restoreProject({ name: projectName, config }, { retainHistory: true });
   if (action === 'reset') editHistory.record(montageConfig());
   updateControls();
+  if(trackFocus) timeline.restorePieceFocus(trackFocus);
   return true;
 }
 
@@ -2753,6 +2801,10 @@ function updateControls(group, keepDraftPlayback = false) {
   const audioMode = mode === 'audio';
   const batchCapacity = combinations > maxMontageBatch ? maxMontageBatch : Number(combinations);
   countField.max = Math.max(1, batchCapacity);
+  if (preferredBatchCount !== undefined) {
+    countField.value = Math.min(preferredBatchCount, Number(countField.max));
+    if (countField.valueAsNumber === preferredBatchCount) preferredBatchCount = undefined;
+  }
   if (countField.valueAsNumber > Number(countField.max)) countField.value = countField.max;
   $('#combinations').textContent = variants === 0 ? '至少选择一种参与混剪的素材。'
     : noEnabled >= 0 && shots[noEnabled].some(clip=>clip.enabled!==false) ? `分镜 ${noEnabled+1} 的候选都在已禁用的视频轨道上。请启用其中一条轨道。`
@@ -2800,6 +2852,7 @@ function updateControls(group, keepDraftPlayback = false) {
   $('#import-materials').disabled = busy || (audioMode ? audioTargets.length >= maxExports : shots.length >= maxShots);
   for (const [index, button] of [...document.querySelectorAll('.add-candidate')].entries()) {
     button.disabled = busy || shots[index].length >= maxCandidates;
+    button.title = shots[index].length>=maxCandidates ? `此分镜已达到 ${maxCandidates} 项候选上限。` : '添加候选素材';
   }
   narrationTrackLane.hidden = !segmented;
   for (const [index, panel] of [...narrationTrackLane.querySelectorAll('.segment-narration-panel')].entries()) {
@@ -2866,7 +2919,8 @@ function updateControls(group, keepDraftPlayback = false) {
     : segmented ? '可在批量配音窗口填入各分镜台词。'
       : '可在批量配音窗口输入台词或音频提示词。';
   $('#whole-track-help').hidden = !extraWholeTracks.length;
-  $('#add-whole-track').disabled = extraWholeTracks.length >= maxExtraWholeTracks;
+  $('#add-whole-track').disabled = busy || extraWholeTracks.length >= maxExtraWholeTracks;
+  $('#add-whole-track').title = extraWholeTracks.length>=maxExtraWholeTracks ? `已达到 ${maxExtraWholeTracks+1} 条整段口播轨上限。` : '新增整段口播轨';
   $('#subs2srs-split').disabled = busy;
   $('#empty-split-narration').disabled = busy;
   $('#pick-subtitle-batch').disabled = subtitleBatchCapacity() === 0;
@@ -2911,16 +2965,9 @@ function updateControls(group, keepDraftPlayback = false) {
   $('#track-redo').disabled = busy || !editHistory?.canRedo();
   $('#track-reset').disabled = busy || !editBaseline || configKey === JSON.stringify(editBaseline);
   $('#track-clean').disabled = busy || !shots.some(canRemoveEmptyShot);
-  if (previewBatch) {
-    const { entries, selected: selectedEntries } = previewBatch;
-    const visible = previewBatch.filtered ?? entries;
-    $('#invert-preview-selection').disabled = busy || !visible.length;
-    $('#preview-batch-summary').textContent = `已选 ${selectedEntries.size} / ${entries.length} 条 · 当前显示 ${visible.length} 条`;
-    $('#select-all-previews').disabled = busy || !visible.length || (visible.length === selectedEntries.size && visible.every((item) => selectedEntries.has(item.index)));
-    $('#clear-preview-selection').disabled = busy || selectedEntries.size === 0;
-    for (const control of document.querySelectorAll('.batch-select, .preview-composition')) control.disabled = busy;
-  }
+  if(previewBatch) updateBatchSelectionControls();
   updateSceneSplitControls();
+  if(!previewBatch) window.refreshConcatExport?.();
 }
 
 const workspaceMotion = matchMedia('(prefers-reduced-motion: no-preference) and (forced-colors: none)');
@@ -2999,6 +3046,7 @@ function commitMode(value, { focusDraft = false, workflowId = activeWorkflow } =
   const service = mode === 'workflow';
   const scene = mode === 'scene-split';
   $('.app-frame').dataset.mode = mode;
+  document.body.dataset.studioMode = mode;
   workspaceNavigation.changeMode();
   const entry = mode === 'workflow' ? [...document.querySelectorAll('.tabs [data-workflow]')]
     .find((button) => button.dataset.workflow === activeWorkflow) : mode === 'montage' ? $('#home-montage') : $(`#tab-${project ? 'montage' : mode}`);
@@ -3025,12 +3073,14 @@ function commitMode(value, { focusDraft = false, workflowId = activeWorkflow } =
   $('#workflow-workspace').hidden = !service;
   if (editor) $('#workflow-title').textContent = audio ? '音频提取' : '分镜混剪';
   const page = $('.work-area > main:not([hidden])');
-  const heading = page.querySelector('h1');
+  const heading = mode === 'montage' ? $('#materials-heading') : home ? $('#draft-heading') : page.querySelector('h1');
   if (window.scrollY) window.scrollTo(0, 0);
-  if (!focusDraft) {
+  const focusPage = () => {
+    if (focusDraft) return;
     (returningTool ?? heading)?.focus({ preventScroll: true });
     returningTool?.scrollIntoView({ block: 'nearest' });
-  }
+  };
+  if (!editor) focusPage();
   clearPreview();
   say('');
   if (home) {
@@ -3071,6 +3121,7 @@ function commitMode(value, { focusDraft = false, workflowId = activeWorkflow } =
   $('#export-heading').textContent = audio ? '导出设置' : '混剪设置';
   panelLayout.sync();
   updateControls();
+  focusPage();
 }
 
 async function refreshProjects() {
@@ -3177,7 +3228,7 @@ async function newProject() {
     await navigateWorkspace('montage', () => restoreProject({ name: '', assets: [], config: {
       proxyEnabled, narrationTrim:window.narrationTrim.smartDefaults, musicMix:window.musicMix.smartDefaults, shots: [], ratio: '16:9', resolution: 720, fps: 30, fit: 'fit', keepAudio: true, unordered: false,
       useOriginal: true, useMirrors: false, musicIds: [], musicVolume: 35, count: 1,
-    } }));
+    } }, { startupDefaults: true }));
   } finally {
     operation = '';
     updateControls();
@@ -4115,12 +4166,14 @@ function montageConfig() {
 }
 
 function discardPreviewBatch() {
-  if (previewBatch?.current?.clip === selected && selected) clearPreview();
+  if (auditionClip && previewBatch?.current?.clip === auditionClip) leaveAudition();
   const batchTab = $('#timeline-batch-tab');
   const batchPanel = $('#preview-batch');
   const returnFocus = document.activeElement === batchTab || batchPanel.contains(document.activeElement);
   previewBatch = undefined;
-  $('#preview-batch-list').replaceChildren();
+  const list = $('#preview-batch-list');
+  list.replaceChildren();
+  list.classList.remove('virtual');
   batchTab.disabled = true;
   activateTimelineTab($('#timeline-tracks-tab'), returnFocus);
 }
@@ -4144,12 +4197,26 @@ function previewFilter() {
   };
 }
 
+function updateBatchSelectionControls() {
+  const busy=Boolean(operation);
+  const {entries,selected,filtered=entries}=previewBatch;
+  $('#invert-preview-selection').disabled=busy || !filtered.length;
+  $('#preview-batch-summary').textContent='已选 '+selected.size+' / '+entries.length+' 条 · 当前显示 '+filtered.length+' 条';
+  $('#select-all-previews').disabled=busy || !filtered.length || (filtered.length===selected.size && filtered.every(item=>selected.has(item.index)));
+  $('#clear-preview-selection').disabled=busy || !selected.size;
+  $('#start-export').disabled=busy || !selected.size;
+  const listen=selectedMixIndex();
+  $('#listen-music-mix').disabled=busy || listen===undefined;
+  $('#music-listen-help').textContent=listen===undefined ? mixLabels.listenNone : mixLabels.listenSelected(listen+1);
+  for(const control of batchList.querySelectorAll('.batch-select, .preview-composition')) control.disabled=busy;
+  window.refreshConcatExport?.();
+}
 function filterPreviews() {
   if (!previewBatch) return;
   $('#batch-generation-summary').textContent = batchReport(previewBatch.batchSummary,$('#batch-project-filter').value);
   $('#preview-batch-list').scrollTop = 0;
   rebuildPreviewList();
-  updateControls();
+  updateBatchSelectionControls();
 }
 $('#batch-reuse-filter').addEventListener('change', filterPreviews);
 $('#batch-project-filter').addEventListener('change', filterPreviews);
@@ -4175,7 +4242,7 @@ function createPreviewRow(entry) {
     checkbox.addEventListener('change', () => {
       if (checkbox.checked) batch.selected.add(entry.index);
       else batch.selected.delete(entry.index);
-      updateControls();
+      updateBatchSelectionControls();
     });
     row.querySelector('.batch-title').textContent = `${entry.subproject ? entry.subproject.name + ' · ' : ''}第 ${number} 条`;
     row.querySelector('.batch-reuse').textContent = entry.reuse.kind === 'none' ? '素材重复估值 0%'
@@ -4215,11 +4282,6 @@ function createPreviewRow(entry) {
 
 const batchList = $('#preview-batch-list');
 const virtualRowHeight = 144;
-const previewSpacers = Array.from({length:2},()=>{
-  const spacer=document.createElement('li');
-  spacer.setAttribute('aria-hidden','true');
-  return spacer;
-});
 function rebuildPreviewList() {
   const batch = previewBatch;
   const sort = $('#batch-sort').value;
@@ -4228,6 +4290,7 @@ function rebuildPreviewList() {
   batch.virtual = batch.filtered.length>50;
   batchList.classList.toggle('virtual',batch.virtual);
   batchList.style.setProperty('--batch-row',virtualRowHeight+'px');
+  batchList.style.setProperty('--batch-height',batch.filtered.length*virtualRowHeight+'px');
   batch.range = null;
   drawPreviewWindow();
 }
@@ -4235,31 +4298,33 @@ function drawPreviewWindow() {
   const batch=previewBatch;
   if (!batch?.filtered) return;
   const scrollTop=batchList.scrollTop;
-  const start = batch.virtual ? Math.max(0,Math.floor(scrollTop/virtualRowHeight)-3) : 0;
-  const end = batch.virtual ? Math.min(batch.filtered.length,start+Math.ceil((batchList.clientHeight || 350)/virtualRowHeight)+7) : batch.filtered.length;
-  if (batch.range===start+':'+end) return;
+  // Move the virtual window in groups so ordinary wheel ticks use the compositor's existing rows.
+  const first=batch.virtual ? Math.floor(scrollTop/virtualRowHeight) : 0;
+  const windowGroup=6;
+  const start=batch.virtual ? Math.max(0,Math.floor(first/windowGroup)*windowGroup-windowGroup) : 0;
+  const end=batch.virtual ? Math.min(batch.filtered.length,start+3*windowGroup+Math.ceil((batchList.clientHeight || 350)/virtualRowHeight)) : batch.filtered.length;
+  if(batch.range===start+':'+end) return;
   batch.range=start+':'+end;
   const focused = document.activeElement;
   const focusIndex = focused?.closest('.batch-entry')?.dataset.index;
   const focusType = focused?.classList.contains('batch-select') ? '.batch-select' : '.preview-composition';
   const mounted=new Map([...batchList.querySelectorAll('.batch-entry')].map(row=>[Number(row.dataset.index),row]));
+  const size=String(batch.filtered.length);
   const rows=batch.filtered.slice(start,end).map((entry,offset)=>{
     const row=mounted.get(entry.index) ?? createPreviewRow(entry);
-    row.setAttribute('aria-posinset',String(start+offset+1));
-    row.setAttribute('aria-setsize',String(batch.filtered.length));
+    mounted.delete(entry.index);
+    const position=start+offset;
+    const rank=String(position+1);
+    if(row.getAttribute('aria-posinset')!==rank) row.setAttribute('aria-posinset',rank);
+    if(row.getAttribute('aria-setsize')!==size) row.setAttribute('aria-setsize',size);
+    if(batch.virtual) {
+      const top=position*virtualRowHeight+'px';
+      if(row.style.top!==top) row.style.top=top;
+    }
     return row;
   });
-  const windowNodes=rows;
-  if(batch.virtual) {
-    const [before,after]=previewSpacers;
-    before.style.height=start*virtualRowHeight+'px';
-    after.style.height=(batch.filtered.length-end)*virtualRowHeight+'px';
-    windowNodes.unshift(before);
-    windowNodes.push(after);
-  }
-  const keep=new Set(windowNodes);
-  for(const child of [...batchList.children]) if(!keep.has(child)) child.remove();
-  for(const [i,node] of windowNodes.entries()) {
+  for(const row of mounted.values()) row.remove();
+  for(const [i,node] of rows.entries()) {
     const current=batchList.children[i];
     if(current!==node) batchList.insertBefore(node,current ?? null);
   }
@@ -4329,7 +4394,7 @@ function selectPreviews(selectAll) {
 }
 function syncPreviewSelection() {
   for (const row of batchList.querySelectorAll('.batch-entry')) row.querySelector('.batch-select').checked = previewBatch.selected.has(Number(row.dataset.index));
-  updateControls();
+  updateBatchSelectionControls();
 }
 
 function renderConfig({timelineMarkers: _markers, batchSubprojectScope: _scope, ...renderSettings}) {
@@ -4423,10 +4488,11 @@ async function preparePreview(scope, fresh = false) {
 }
 
 function playRenderedClip(clip) {
-  preview(clip, '成片预览');
+  if (window.showConcatExportVideo?.(clip)) return;
+  preview(clip, '成片预览', undefined, true);
   if (clip.asset.normalizationNotice==='peak-only') say(mixLabels.peakOnly);
   player.play().catch(() => {
-    if (selected === clip && !player.error) say('成片预览已就绪，可以在播放器中点击播放。');
+    if (monitorClip() === clip && !player.error) say('成片预览已就绪，可以在播放器中点击播放。');
   });
 }
 
@@ -4439,7 +4505,7 @@ async function playComposition(index) {
     playRenderedClip(batch.current.clip);
     return;
   }
-  if (batch.current?.clip === selected && selected) clearPreview();
+  if (batch.current?.clip === auditionClip && auditionClip) leaveAudition();
   batch.current = undefined;
   operation = 'preview';
   say('');
@@ -4530,7 +4596,8 @@ async function quickSaveProject() {
   }
 }
 
-function restoreProject({ name, config, assets = [], folders = [], projectToken: openedToken }, { retainHistory = false, draft } = {}) {
+function restoreProject({ name, config, assets = [], folders = [], projectToken: openedToken }, { retainHistory = false, draft, startupDefaults = false } = {}) {
+  startupProjectSettings.discardPending();
   projectProxyEnabled=config.proxyEnabled ?? true;
   timelineMarkers = structuredClone(config.timelineMarkers ?? []);
   const byId = retainHistory ? editAssets : new Map(assets.map((asset) => [asset.id, asset]));
@@ -4637,6 +4704,8 @@ function restoreProject({ name, config, assets = [], folders = [], projectToken:
   $('#voice-alignment').value = config.voiceAlignment ?? 'fill';
   captionInspector.restore(config.subtitleStyle);
   countField.value = config.count;
+  if (!retainHistory) preferredBatchCount = undefined;
+  if (startupDefaults) applyStartupSettings();
   if (!retainHistory) {
     $('#output').hidden = true;
     $('#results').replaceChildren();
@@ -4769,7 +4838,7 @@ const exportSettings = window.mountExportSettings({
   },
   formatChanged() {
     if (!previewBatch) return;
-    if (previewBatch.current?.clip === selected && selected) clearPreview();
+    if (auditionClip && previewBatch.current?.clip === auditionClip) leaveAudition();
     previewBatch.current = undefined;
   },
   async resume(id) {
@@ -4815,8 +4884,8 @@ async function startExport() {
   updateControls();
   try {
     const result=mode==='audio' ? await api.export(mode,config,selection)
-      : selection ? await api.export(mode,planningConfig(config,previewBatch.autoSpeedRange),selection,exportSettings.options)
-      : await withSpeedChoices(planningConfig(config),next=>api.export(mode,next,selection,exportSettings.options));
+      : selection ? await api.export(mode,planningConfig(config,previewBatch.autoSpeedRange),selection,exportSettings.options,window.concatOutputGrant?.())
+      : await withSpeedChoices(planningConfig(config),next=>api.export(mode,next,selection,exportSettings.options,window.concatOutputGrant?.()));
     if (!result) {
       $('#output').hidden = true;
       return;
@@ -4941,10 +5010,18 @@ const workspaceNavigation = (() => {
 
   function sync() {
     const visible = isEditor() ? drawerOpen : !collapsed;
-    if (!visible && navigation.contains(document.activeElement)) toggle.focus({ preventScroll: true });
+    const restoreFocus = !visible && navigation.contains(document.activeElement);
     navigation.inert = !visible;
     navigation.hidden = !visible;
-    frame.dataset.navigation = visible ? (isEditor() ? 'floating' : 'docked') : 'closed';
+    const navigationMode = visible ? (isEditor() ? 'floating' : 'docked') : 'closed';
+    if (frame.dataset.navigation !== navigationMode) {
+      frame.dataset.navigation = navigationMode;
+      document.body.dataset.studioNavigation = navigationMode;
+    }
+    if (restoreFocus) {
+      const anchor = frame.dataset.mode === 'montage' ? document.querySelector('#studio-menubar [data-menu="view"]') : toggle;
+      anchor.focus({ preventScroll:true });
+    }
     if (frame.dataset.navigation !== 'docked') stopMotion();
     toggle.setAttribute('aria-expanded', String(visible));
     presentEditorCommand(toggle,'nav-toggle');
@@ -4961,7 +5038,7 @@ const workspaceNavigation = (() => {
     }
     sync();
     if (drawerOpen) {
-      const first = navigation.querySelector('button[aria-current="page"]:enabled') ?? navigation.querySelector('button:enabled');
+      const first = [...navigation.querySelectorAll('button:enabled')].find(button => button.checkVisibility());
       first?.focus({ preventScroll: true });
     }
   }
@@ -5321,11 +5398,13 @@ $('#material-add-cancel').addEventListener('click', () => $('#material-add-dialo
 $('#material-add-dialog').addEventListener('close', (event) => { if (!event.target.open) materialToAdd = undefined; });
 $('#material-add-form').addEventListener('submit', (event) => {
   event.preventDefault();
-  const items = materialToAdd;
+  const pending = materialToAdd;
+  const items = pending?.items;
   const value = $('#material-add-target').value;
-  const shot = value === 'new' ? undefined : shots[Number(value)];
+  const shot = value === 'new' ? undefined : pending?.targets[Number(value)];
   $('#material-add-dialog').close();
-  if (items && (value === 'new' || shot)) addLibraryMaterials(items, shot);
+  if (items && (value === 'new' || shots.includes(shot))) addLibraryMaterials(items, shot);
+  else if (items) materialMessage('原目标分镜已移除，请重新选择。');
 });
 async function importDroppedMaterials(files, place) {
   if (operation || mode !== 'montage' || !files.length) return;
@@ -5557,18 +5636,41 @@ $('#apply-narration-recommendation').addEventListener('click',()=>{
   $('#voice-alignment').value='fill';
   if ($('#narration-mode').value==='segmented') $('#segment-narration-selection').value='ordered';
   $('#priority').dispatchEvent(new Event('change',{bubbles:true}));
+  startupProjectSettings.remember($('#narration-mode').value === 'segmented'
+    ? ['priority', 'voice-alignment', 'segment-narration-selection'] : ['priority', 'voice-alignment']);
   sayProject('已应用口播推荐设置。');
 });
-$('#montage-settings').addEventListener('input', (event) => {
-  if(!event.target.closest('#voice-follow-settings,#narration-trim-settings,#music-mix-settings,#batch-random-settings')) updateControls(event.target.type === 'number' ? event.target : undefined, ['ratio','fps'].includes(event.target.id));
-}, true);
-$('#montage-settings').addEventListener('change', (event) => {
-  if(!event.target.closest('#voice-follow-settings,#narration-trim-settings,#music-mix-settings,#batch-random-settings')) updateControls(undefined, ['ratio','fps'].includes(event.target.id));
-  if (event.target.id==='fps') {
+let captionSizeFrame;
+function handleMontageSetting(event) {
+  const field = event.target;
+  if (field === countField) preferredBatchCount = undefined;
+  if (field.closest('#voice-follow-settings,#narration-trim-settings,#music-mix-settings,#batch-random-settings')) return;
+  if (field.id === 'caption-size-slider') {
+    // Capture the native range value before refresh reads the linked numeric field.
+    $('#caption-size').value = field.value;
+    if (event.type === 'input') {
+      captionSizeFrame ??= requestAnimationFrame(() => {
+        captionSizeFrame = undefined;
+        captionInspector.previewSize(field.valueAsNumber);
+      });
+      return;
+    }
+    if (captionSizeFrame != null) cancelAnimationFrame(captionSizeFrame);
+    captionSizeFrame = undefined;
+    // Reflow caption pages and commit the gesture once without interrupting the monitor.
+    updateControls(undefined,true);
+    timeline?.refreshMonitoring();
+    return;
+  }
+  const group = event.type === 'input' && field.type === 'number' ? field : undefined;
+  updateControls(group, ['ratio','fps'].includes(field.id));
+  if (event.type === 'change' && field.id === 'fps') {
     timeline?.refreshMonitoring();
     refreshPreviewSources();
   }
-}, true);
+}
+$('#montage-settings').addEventListener('input', handleMontageSetting, true);
+$('#montage-settings').addEventListener('change', handleMontageSetting, true);
 $('#montage-settings').addEventListener('focusout', () => updateControls());
 function copyTimelineVoice({asset,shot,row,subtitles:imported}) {
   const pack=packaging.forShots(shots);
@@ -6092,6 +6194,7 @@ cutEditor = window.createCutTrackEditor({
 timeline = window.mountEditTimeline($('#timeline-clock'), {
   musicBus:playerTools.musicBus,
   previewHandoff, previewSource:timelinePreviewSource,
+  previewPieceFrame(clip,sourceTime){timeline.stopDraftPlayback();seekTimelineVideo(clip,sourceTime);},
   draftPlaybackChanged:()=>{syncTimelinePlayButton(); playerTools.sync();},
   draftTick:()=>playerTools.updatePosition(),
   toggleTrackControl,
@@ -6103,6 +6206,7 @@ timeline = window.mountEditTimeline($('#timeline-clock'), {
   removeClip:removeTrackCandidate,removeMusic:removeMusicTrack,
   selectionChanged:(count)=>{
     const summary=$('#timeline-selection-count');
+    queueMicrotask(updateTrackSelection);
     summary.hidden=!count;summary.textContent=count ? `已选 ${count} 项` : '';
     const shot=trackShot();
     $('#track-delete').disabled=Boolean(operation) || (!count && (!shot || videoLocked(shot,selected)));
@@ -6303,12 +6407,13 @@ function setTrackView() {
   if ($('#timeline-view').value === 'cards') showTrackZoom(Number(shotViewport.dataset.zoom || 3), 5);
   if($('#timeline-view').value!=='time') timeline.clearSelection();
   $('#timeline-tracks-panel').dataset.view=$('#timeline-view').value;
+  $('#montage-pane').toggleAttribute('data-card-view',$('#timeline-view').value==='cards');
   $('#timeline-clock').hidden=$('#timeline-view').value!=='time';
   timeline.refresh();updateTrackScrollbar();
 }
 $('#timeline-view').addEventListener('change',setTrackView);
 document.addEventListener('pointerdown',(event)=>{
-  if(timeline.selectionCount && !event.target.closest('#timeline-clock,.track-toolbar,#timeline-view-actions,#command-palette-entry,dialog:modal,#video-track-menu')) timeline.clearSelection();
+  if(timeline.selectionCount && !event.target.closest('#timeline-clock,.track-toolbar,#timeline-view-actions,.titlebar,#studio-command-menu,.timeline-header,#preview-batch,dialog:modal,#video-track-menu,#materials-pane,#montage-inspector,.editor-player')) timeline.clearSelection();
 },true);
 $('#shots').addEventListener('keydown',(event)=>{
   if (event.key !== 'Delete' || operation || event.target.closest('input,select,textarea,[contenteditable="true"]')) return;
@@ -6416,7 +6521,7 @@ for (const viewport of [$('#timeline-clock'), shotViewport]) {
 bindWorkbenchButton('timeline-fit', () => timeline.fit());
 $('#track-height').addEventListener('change',()=>timeline.setHeight($('#track-height').value));
 $('#track-preview-axis').addEventListener('change',()=>timeline.refresh());
-player.addEventListener('timeupdate',()=>{if(selected?.asset.kind!=='image') timeline.syncPlayer(selected,player.currentTime);});
+player.addEventListener('timeupdate',()=>{if(!auditionOrigin && selected?.asset.kind!=='image') timeline.syncPlayer(selected,player.currentTime);});
 setTrackView();
 function bringScriptTextGroups() {
   const pack=packaging.forShots(shots);
@@ -6512,7 +6617,10 @@ function mountEditorCommands() {
     commandRegistry.bind(id,{when:() => mainTimeline() && (direction===0 ? timeline.isDraftPlaying() : timeline.canPlayDraft()),
       run:() => toggleTimelinePlayback(direction)});
   }
-  for (const command of commandRegistry.list().filter(command => command.customizable && command.scope === 'timeline' &&
+  for (const action of ['split','remove']) {
+    commandRegistry.bind('timeline-piece-'+action,{when:()=>mainTimeline(),run:()=>timeline.runPieceEdit(action)});
+  }
+  for (const command of commandRegistry.list().filter(command => command.customizable && command.scope === 'timeline' && !command.id.startsWith('timeline-piece-') &&
     !['timeline-reverse','timeline-pause','timeline-forward'].includes(command.id))) {
     const {id}=command;
     commandRegistry.bind(id,{when:() => (mainTimeline() || (id==='timeline-snap' && montage() && playerTools.monitoringCut)) &&
@@ -6568,7 +6676,8 @@ function mountEditorCommands() {
         const {shot,clip} = candidateFor(context);
         removeTrackCandidate(shot,clip);
         finishTrackRemoval();
-      } else if (context?.timelineSelection) return timeline.removeSelected();
+      } else if (timeline.hasSelectedPiece) return timeline.runPieceEdit('remove');
+      else if (context?.timelineSelection) return timeline.removeSelected();
       else removeSelectedTrack();
       return true;
     },
@@ -6637,6 +6746,34 @@ function mountEditorCommands() {
 }
 mountEditorCommands();
 
+const startupProjectSettings = window.mountStartupProjectSettings({
+  panel: $('#montage-settings'), canRemember: () => mode === 'montage' && !applyingEdit,
+  requestedCount: () => preferredBatchCount ?? countField.value,
+  notify: message => workspaceToast.show(message),
+});
+function applyStartupSettings() {
+  const preferences = startupProjectSettings.apply();
+  if (!Object.keys(preferences).length) return;
+  const trim = {...narrationTrimSettings, mode: trimMode.value};
+  for (const field of trimFields) trim[field.dataset.trimField] = field.valueAsNumber;
+  showNarrationTrim(window.narrationTrim.normalizeSettings(trim));
+  const mix = {...musicMixSettings};
+  for (const field of mixFields) {
+    const key = field.dataset.mixField;
+    if (key === 'normalizeLufs') mix[key] = field.value ? Number(field.value) : null;
+    else if (field.type === 'number') mix[key] = field.valueAsNumber;
+    else mix[key] = field.type === 'checkbox' ? field.checked : field.value;
+  }
+  showMusicMix(window.musicMix.normalizeSettings(mix));
+  showBatchSettings({...batchRandom, minDifferentShots: $('#batch-min-shots').valueAsNumber, avoidSameOpening: $('#batch-avoid-opening').checked});
+  captionInspector.restore(captionInspector.read());
+  if (preferences.count) {
+    preferredBatchCount = Number(preferences.count);
+    // New workspaces have no media yet. Their first history snapshot must fit the current capacity.
+    countField.value = 1;
+  }
+}
+applyStartupSettings();
 editBaseline = structuredClone(montageConfig());
 editHistory = window.createEditHistory(editBaseline);
 draftAutosave.reset(undefined, draftTitle(), JSON.stringify(editBaseline));

@@ -27,12 +27,19 @@ async function run() {
   const opened = once(app, 'browser-window-created');
   powerMonitor.emit('resume');
   const [, modal] = await opened;
+  const loaded = once(modal.webContents, 'did-finish-load');
   assert.equal(modal.getParentWindow(), workspace);
   assert.equal(modal.isModal(), true);
   gate.ready();
   assert.equal(modal.isDestroyed(), false, '初始加载完成时关闭了刚打开的到期授权页');
   assert.equal(workspace.isDestroyed(), false, '授权过期时丢失了原工作台');
   assert.throws(() => gate.requireWorkspace());
+  // Keep the startup assertions above in the loading window. On Windows, exiting
+  // while the modal's first navigation is in flight can crash Chromium teardown.
+  await loaded;
+  const closed = once(workspace, 'closed');
+  modal.close();
+  await closed;
 }
 
 const watchdog = setTimeout(() => { console.error('启动中授权到期测试超时'); app.exit(1); }, 15_000);

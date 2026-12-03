@@ -23,9 +23,14 @@
     });
   }
 
+  const referenceLayout = { 'dock-inspector': true };
   function read() {
     try {
       const saved = JSON.parse(localStorage.getItem(key));
+      if (!saved) {
+        // A saved panel permutation predates the full-height inspector.
+        return localStorage.getItem('sd-workbench-panel-layout-v1') ? {legacySizing: true} : { ...referenceLayout };
+      }
       const preferred = Object.fromEntries(ids.filter((id) => Number.isFinite(saved?.[id]) && saved[id] > 0 && saved[id] <= 1)
         .map((id) => [id, saved[id]]));
       for (const side of sides) {
@@ -33,12 +38,12 @@
         else if (saved?.[belowKey(side)] === true) preferred[belowKey(side)] = true;
         if (['above', 'below', 'full'].includes(saved?.[returnKey(side)])) preferred[returnKey(side)] = saved[returnKey(side)];
       }
+      if (saved.legacySizing || (saved.version !== 2 && ids.some(id => !preferred[id]))) preferred.legacySizing = true;
       return preferred;
     } catch { return {}; }
   }
 
   window.mountSplitView = (workspace, bounds, topologyChanged) => {
-    const compactWindow = matchMedia('(max-width: 940px)');
     const dividers = [...workspace.querySelectorAll('.workspace-divider')];
     const handles = [...dividers];
     const guides = new Map();
@@ -70,8 +75,7 @@
     function save() {
       if (drag) return;
       try {
-        if (Object.keys(preferred).length) localStorage.setItem(key, JSON.stringify(preferred));
-        else localStorage.removeItem(key);
+        localStorage.setItem(key, JSON.stringify({ ...preferred, version: 2 }));
       } catch { /* Resizing remains available without persistent storage. */ }
     }
 
@@ -84,15 +88,17 @@
       const minRow = Math.min(52, panelHeight / 2);
       const min = { materials: minColumn, inspector: minColumn, timeline: minRow };
       const sideBudget = panelWidth - minColumn;
-      const materials = preferred.materials ? width * preferred.materials : clamp(width * .19, 176, 295);
-      const inspector = preferred.inspector ? width * preferred.inspector : clamp(width * .215, 216, 336);
+      const defaultInspector = preferred.legacySizing ? clamp(width * .215, 216, 336) : (width - gutter) * .22;
+      const inspector = preferred.inspector ? width * preferred.inspector : defaultInspector;
+      const defaultMaterials = preferred.legacySizing ? clamp(width * .19, 176, 295) : (width - inspector - 2 * gutter) * .32;
+      const materials = preferred.materials ? width * preferred.materials : defaultMaterials;
       const extraLeft = Math.max(0, materials - min.materials);
       const extraRight = Math.max(0, inspector - min.inspector);
       const extraScale = Math.min(1, Math.max(0, sideBudget - min.materials - min.inspector) / (extraLeft + extraRight || 1));
       const left = min.materials + extraLeft * extraScale;
       const right = min.inspector + extraRight * extraScale;
       const max = { materials: sideBudget - right, inspector: sideBudget - left, timeline: panelHeight - minRow };
-      const defaultTimeline = Math.max(205, height * (compactWindow.matches ? .47 : .405));
+      const defaultTimeline = preferred.legacySizing ? Math.max(205, height * (matchMedia('(max-width: 940px)').matches ? .47 : .405)) : panelHeight * .4;
       const timeline = clamp(preferred.timeline ? height * preferred.timeline : defaultTimeline, min.timeline, max.timeline);
       return { width, height, gutter, min, max, wanted: { materials, inspector }, size: { materials: left, inspector: right, timeline } };
     }
@@ -150,7 +156,7 @@
         // A previously larger window may have stored two very wide side panes.
         // Pin the visible opposite edge while dragging out of this constraint.
         const other = id === 'materials' ? 'inspector' : 'materials';
-        if (Math.abs(layout.wanted[other] - layout.size[other]) > 1) preferred[other] = layout.size[other] / layout.width;
+        if ((id === 'inspector' && !preferred.materials) || Math.abs(layout.wanted[other] - layout.size[other]) > 1) preferred[other] = layout.size[other] / layout.width;
       }
       preferred[id] = size / (id === 'timeline' ? layout.height : layout.width);
       return true;
@@ -369,8 +375,8 @@
       save,
       snapshot() { return { ...(drag?.before ?? preferred) }; },
       restore(saved) { finish(); preferred = { ...saved }; save(); },
-      get modified() { return Object.keys(preferred).length > 0; },
-      reset() { finish(); preferred = {}; save(); },
+      get modified() { return Object.keys(preferred).length !== 1 || preferred['dock-inspector'] !== true; },
+      reset() { finish(); preferred = { ...referenceLayout }; save(); },
     };
   };
 })();

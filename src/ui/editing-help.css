@@ -16,7 +16,7 @@
 #narration-guide dd span { display:block; color:var(--secondary-ink); font-weight:600; }
 /* Time-positioned clips and adjoining splitters keep their exact geometry. */
 body :is(button,select,a[href],input[type="text"],input[type="number"],input[type="search"],summary):not(
-  #timeline-clock *, .cut-source-marker, .video-cut-playhead, .video-cut-segment, .panel-layout-handle,
+  .titlebar *, #timeline-clock *, .cut-source-marker, .video-cut-playhead, .video-cut-segment, .panel-layout-handle,
   .workspace-area-handle, .p-color-wheel *, .color-wheel-panel *, .video-cut-ruler *) {
   min-block-size:32px; min-inline-size:32px;
 }

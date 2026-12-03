@@ -1,5 +1,8 @@
 'use strict';
 
+const { followSystemTheme } = require('./desktop-input.cjs');
+
+
 const assert = require('node:assert/strict');
 const { once } = require('node:events');
 const { mkdirSync, mkdtempSync, writeFileSync } = require('node:fs');
@@ -49,6 +52,7 @@ async function run() {
     return { x: point.x, y: point.y };
   }
   wc.debugger.attach();
+  await followSystemTheme(wc);
   await wc.debugger.sendCommand('Emulation.setFocusEmulationEnabled', { enabled: true });
   const mouse = (type, pos, fields) => wc.debugger.sendCommand('Input.dispatchMouseEvent', {
     type, ...pos, button: fields.buttons === 1 ? 'left' : 'none', ...fields,
@@ -80,7 +84,7 @@ async function run() {
     pos[axis] += offset;
     const before = await snapshot();
     await mouse('mouseMoved', pos, {});
-    assert.ok(await evaluate(`document.elementFromPoint(${pos.x}, ${pos.y}).matches('${selector}:hover')`), id + ' receives hover on both sides of the gutter');
+    assert.ok(await evaluate(`document.elementFromPoint(${pos.x}, ${pos.y}).matches('${selector}:hover')`), id + ' receives hover on both sides of the gutter: ' + await evaluate(`document.elementFromPoint(${pos.x}, ${pos.y}).outerHTML.slice(0,240)`));
     if (checkPaint) await checkHandlePaint(selector);
     await mouse('mousePressed', pos, { button: 'left', buttons: 1, clickCount: 1 });
     assert.ok(await evaluate(`document.querySelector('[data-split="${id}"]').hasPointerCapture(1)`), 'drag captures the pointer');
@@ -440,6 +444,14 @@ async function run() {
   await click('#home-create');
   await settle();
   assert.equal(await visible(), 3, await evaluate(`[document.querySelector('.app-frame').dataset.mode, document.querySelector('#editor-workspace').outerHTML.slice(0, 150), document.querySelector('#notice').textContent].join(' ')`));
+  async function checkReferenceAndUndock() {
+    const boxes = await snapshot();
+    near(boxes['#montage-inspector'].bottom, boxes['#montage-pane'].bottom);
+    near(boxes['#montage-inspector'].left - boxes['#montage-pane'].right, 8);
+    await evaluate("document.querySelector('[data-side=inspector][data-area-handle=dock]').focus()");
+    await press('ArrowUp');
+  }
+  await checkReferenceAndUndock();
   const original = await snapshot();
   checkGutters(original);
   const leftDock = areaHandle('materials', 'dock');
@@ -521,6 +533,7 @@ async function run() {
   await checkSpanTargets();
   await click('#panel-layout-reset');
   await settle();
+  await checkReferenceAndUndock();
   samePanes(await snapshot(), original);
   // Test the visible gutter itself, including an early reversal and an
   // immediate release. Only the side and the lower editor change shape.
@@ -540,7 +553,7 @@ async function run() {
   await reopen();
   checkDock(await snapshot(), original, { left: true });
   near(await evaluate("document.getElementById('montage-pane').clientWidth"),
-    (await snapshot())['#montage-pane'].width - 2);
+    (await snapshot())['#montage-pane'].width);
   await verifyClipping();
   await pull(await center(rightDock), 0, 32);
   checkDock(await snapshot(), original, { left: true, right: true });
@@ -569,8 +582,8 @@ async function run() {
   assert.ok(await evaluate(`Object.values(document.querySelectorAll('.panel-layout-pane')).every(el => {
     const style = getComputedStyle(el);
     return ['borderTopLeftRadius','borderTopRightRadius','borderBottomLeftRadius','borderBottomRightRadius']
-      .every(prop => parseFloat(style[prop]) === 14) && style.backdropFilter === 'none';
-  })`), 'Each content pane should have four 14 px corners and an unfiltered surface');
+      .every(prop => parseFloat(style[prop]) === 12) && style.backdropFilter === 'none';
+  })`), 'Each content pane should have four 12 px corners and an unfiltered surface');
   assert.deepEqual(await evaluate(`[...document.querySelectorAll('.workspace-divider')].map(el => {
     const controlled = document.getElementById(el.getAttribute('aria-controls'));
     return [el.getAttribute('role'), el.getAttribute('aria-orientation'), controlled?.checkVisibility(), el.tabIndex];
@@ -649,7 +662,8 @@ async function run() {
     for (const endpoint of ['Home', 'End']) {
       await key(id, endpoint);
       const limit = await evaluate(`document.querySelector('[data-split="${id}"]').getAttribute('aria-value${endpoint === 'Home' ? 'min' : 'max'}')`);
-      near(size(await snapshot(), id), Number(limit));
+      const reached = size(await snapshot(), id);
+      assert.ok(Math.abs(reached-Number(limit)) <= 1.5, id+' '+endpoint+' '+reached+' vs '+limit);
       await contained();
     }
     await doubleClick(id);
@@ -704,7 +718,7 @@ async function run() {
   assert.ok(await evaluate("document.querySelector('#workspace-navigation').inert"));
   await dragSeam('player', 'e', [-20], { cancel: true });
   samePanes(await snapshot(), beforeEditing);
-  assert.equal(await evaluate('document.activeElement.id'), 'panel-layout-toggle');
+  assert.equal(await evaluate('document.activeElement.id'), 'studio-panels');
   assert.equal(await visible(), 3);
   await reopen();
   samePanes(await snapshot(), beforeEditing);
@@ -775,6 +789,7 @@ async function run() {
   samePanes(await snapshot(), migrated);
   await click('#panel-layout-reset');
   await settle();
+  await checkReferenceAndUndock();
   samePanes(await snapshot(), original);
 
   // Vary motion independently of the light/dark appearance tested above.
@@ -1057,6 +1072,7 @@ async function run() {
   await settle();
   await click('#panel-layout-reset');
   await settle();
+  await checkReferenceAndUndock();
   samePanes(await snapshot(), original);
   await adjust();
   const timelineGrip = await beginSwap('timeline');

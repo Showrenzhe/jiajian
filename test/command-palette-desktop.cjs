@@ -10,7 +10,7 @@ const {app} = require('electron');
 const {launchDesktop} = require('../src/desktop.cjs');
 const {inspectAsset} = require('../src/media.cjs');
 const {saveProject} = require('../src/project-format.cjs');
-const {clickVisible} = require('./desktop-input.cjs');
+const {clickStudioCommand, clickVisible} = require('./desktop-input.cjs');
 const {ffmpeg} = require('./fixtures.cjs');
 
 const dir = mkdtempSync(path.join(os.tmpdir(), 'jiajian-command-palette-'));
@@ -59,10 +59,10 @@ async function check() {
   const output = process.env.JIAJIAN_PALETTE_EVIDENCE;
   try {
     win.setContentSize(1366,768);
-    await click('#command-palette-entry');
+    await click('.studio-home-links [data-command=command-palette-entry]');
     await wait(modal);
     await escape();
-    await wait('!' + modal + ' && ' + focused + ' === "command-palette-entry"');
+    await wait('!' + modal + ' && document.activeElement.matches(".studio-home-links [data-command=command-palette-entry]")');
     await open();
     await type('搜不到这个命令');
     await wait('!document.querySelector("#palette-status").hidden && !document.querySelector("#palette-results").children.length');
@@ -90,6 +90,8 @@ async function check() {
     await type(await read('window.editorCommands.get("settings.appearance").title'));
     await click('#palette-option-0');
     await wait('document.querySelector("#cloud-settings-dialog:modal")');
+    await click('.studio-settings-pages [data-page="appearance"]');
+    await click('#appearance-settings label:has(input[value="system"])');
     await key('k','KeyK',75,2);
     assert.equal(await read(modal + ' === null'), true);
     await escape();
@@ -102,7 +104,7 @@ async function check() {
     await click('#home-open-project');
     const clip = '.sequence-video [data-move-candidate]';
     await wait('document.querySelectorAll(' + JSON.stringify(clip) + ').length === 2');
-    if (await read('!!document.querySelector("#editing-tour")')) await click('#editing-tour button:first-child');
+    if (await read('document.querySelector("#editing-tour button")?.checkVisibility()')) await click('#editing-tour button:first-child');
     await click(clip);
     await open();
     const priority = await read('["add-text","add-sticker","mute-video","video-speed"].map(id=>window.editorCommands.get(id).title)');
@@ -160,7 +162,7 @@ async function check() {
     await click('#palette-option-0');
     await wait('!' + modal + ' && ' + focused + ' === "track-speed"');
 
-    await click('#title-home');
+    await clickStudioCommand('file','title-home',click);
     const available = 'window.editorCommands.get("open-project").when()';
     pendingPicker = Promise.withResolvers();
     await click('#home-open-project');

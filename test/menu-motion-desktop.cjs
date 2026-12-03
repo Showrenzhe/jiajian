@@ -41,7 +41,7 @@ async function run() {
     async function checkPopover(trigger, selector) {
       const menu = el(selector), button = el(trigger);
       await read(button + '.focus()');
-      await click(trigger);
+      await clickVisible(wc, trigger);
       const entering = await read(`menuState(${menu})`);
       assert.ok(entering.opacity < 1 && entering.width > 0, selector + ' should animate in: ' + JSON.stringify(entering));
       await settle();
@@ -56,14 +56,15 @@ async function run() {
       assert.ok(origin.every(distance => distance < 2), selector + ' should scale from the trigger edge: ' + origin);
       await key('Escape', 27);
       const leaving = await read(`menuState(${menu})`);
+      assert.ok(await read('document.activeElement===' + button), selector + ' Escape returns focus to the visible trigger');
       assert.equal(leaving.pointer, 'none', selector + ' should release hit testing immediately');
       assert.ok(leaving.opacity > 0, selector + ' should animate out');
       for (const prop of ['width', 'left', 'top']) assert.equal(leaving[prop], open[prop], selector + ' ' + prop);
       assert.equal(await read(`${menu}.contains(document.elementFromPoint(${open.left + 8}, ${open.top + 8}))`), false);
-      await click(trigger);
+      await clickVisible(wc, trigger);
       assert.equal(await read(menu + ".matches(':popover-open')"), true, 'Reopen during exit');
       await settle();
-      await click(trigger);
+      await clickVisible(wc, trigger);
       await settle();
       assert.equal((await read(`menuState(${menu})`)).display, 'none');
     }
@@ -71,6 +72,13 @@ async function run() {
     for (let attempt = 0; attempt < 30 && !await read('!!document.querySelector(".draft-open")'); attempt++) await settle();
     const draft = '.draft-open', draftMenu = el('#draft-context-menu');
     await clickVisible(wc, draft, 'right');
+    // The home and draft pages share their visible list while its disk refresh is pending.
+    const retained = await read(`(async()=>{
+      const card=document.querySelector('.draft-open');
+      await draftLibrary.refresh();
+      return card===document.querySelector('.draft-open') && document.querySelector('#draft-context-menu').matches(':popover-open');
+    })()`);
+    assert.ok(retained,'刷新相同草稿时保留已打开的右键菜单和原卡片');
     const opening = await read(`(() => {
       const menu = ${draftMenu}, style = getComputedStyle(menu);
       const card = document.querySelector(".draft-open").getBoundingClientRect();

@@ -1,5 +1,6 @@
 'use strict';
 
+
 const assert = require('node:assert/strict');
 const fs = require('node:fs/promises');
 const os = require('node:os');
@@ -10,7 +11,7 @@ const { launchDesktop } = require('../src/desktop.cjs');
 const { estimatedBytes } = require('../src/export-preflight.cjs');
 const { inspectAsset } = require('../src/media.cjs');
 const { saveProject } = require('../src/project-format.cjs');
-const { clickVisible } = require('./desktop-input.cjs');
+const {clickVisible, followSystemTheme, openExportSheet} = require('./desktop-input.cjs');
 const { fixtures } = require('./fixtures.cjs');
 
 app.disableHardwareAcceleration();
@@ -35,6 +36,7 @@ async function check() {
   const wc = win.webContents;
   wc.setBackgroundThrottling(false);
   wc.debugger.attach();
+  await followSystemTheme(wc);
   const read = expression => wc.executeJavaScript(expression,true);
   const query = selector => 'document.querySelector('+JSON.stringify(selector)+')';
   const list = query('#preview-batch-list');
@@ -113,6 +115,7 @@ async function check() {
     await view('light',1420,960);
     await click('#home-open-project');
     await wait(query('#count')+'.value==="1000" && !'+query('#prepare-preview')+'.disabled','打开 1,000 条组合工程');
+    await openExportSheet(wc,click);
     await click('#prepare-preview');
     await wait(query('#preview-batch')+'.checkVisibility() && '+summary+'.includes(" / 1000 条")','批量预览生成完成');
     assert.equal(await read(query('#batch-reuse-filter')+'.value'),'all');
@@ -155,8 +158,8 @@ async function check() {
     const duration=Number(match[1]);
     assert.equal(match[2],(estimatedBytes({kind:'montage',size:[1280,720],fps:24,duration})/1048576).toFixed(1));
     await click(last+' .preview-composition');
-    await wait(query('#preview-name')+'.textContent==="混剪预览 1000" && '+query('#preview')+'.readyState>=2','末行生成正确成片并解码',30000);
-    assert.ok(Math.abs(await read(query('#preview')+'.duration')-duration)<.1,'行内预览成片时长应与该行一致');
+    await wait(query('#ce-monitor')+'.textContent==="当前组合 1000" && '+query('#ce-player')+'.readyState>=2','末行生成正确成片并解码',30000);
+    assert.ok(Math.abs(await read(query('#ce-player')+'.duration')-duration)<.1,'行内预览成片时长应与该行一致');
     await capture('compact-last-preview');
     await search('第 99'); await totals(2,11);
     await key('a',65,2);

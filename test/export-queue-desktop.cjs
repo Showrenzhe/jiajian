@@ -15,7 +15,7 @@ const { saveProject } = require('../src/project-format.cjs');
 const { inspectAsset } = require('../src/media.cjs');
 const { mediaTool } = require('../src/media-tool.cjs');
 const { fixtures, ffmpeg } = require('./fixtures.cjs');
-const { clickVisible } = require('./desktop-input.cjs');
+const { clickVisible, openExportSheet, followSystemTheme } = require('./desktop-input.cjs');
 
 app.commandLine.appendSwitch('force-device-scale-factor', '1');
 app.setVersion(require('../package.json').version);
@@ -159,6 +159,8 @@ async function scenario(root, phase) {
     await wait('!document.documentElement.classList.contains("workspace-transitioning")');
     if (await read('document.querySelector("#editing-tour button")?.checkVisibility()'))
       await click('#editing-tour button');
+    await followSystemTheme(wc,click);
+    await openExportSheet(wc,click);
     await click('#prepare-preview');
     await wait('!operation && previewBatch?.entries.length===3');
     await click('.batch-entry[data-index="0"] .batch-select');
@@ -166,10 +168,18 @@ async function scenario(root, phase) {
     const identity = () =>
       read('({id:previewBatch.id,selected:[...previewBatch.selected],entries:previewBatch.entries})');
     const before = await identity();
+    await click('#batch-sort');
+    for(const [type,key,code,vk] of [['rawKeyDown','End','End',35],['keyUp','End','End',35],['rawKeyDown','Enter','Enter',13],['keyUp','Enter','Enter',13]]) {
+      await wc.debugger.sendCommand('Input.dispatchKeyEvent',{type,key,code,windowsVirtualKeyCode:vk});
+    }
+    await wait('document.querySelector("#batch-sort").value==="reuse"');
+    const ranks=await read('[...document.querySelectorAll("#preview-batch-list .batch-entry")].map(row=>previewBatch.entries[Number(row.dataset.index)].reuse.percent)');
+    assert.deepEqual(ranks,[...ranks].sort((a,b)=>a-b));
+    assert.deepEqual(await identity(),before,'排序保留勾选的两个组合和未勾选的一条');
     assert.equal(before.selected.length, 2);
     await click('.batch-entry[data-index="1"] .preview-composition');
-    await wait('!operation && document.querySelector("#preview").videoWidth===1280');
-    await click('#export-settings-entry');
+    await wait('!operation && document.querySelector("#ce-player").videoWidth===1280');
+    await click('#ce-settings');
     await wait('!document.querySelector("#export-preferences").disabled');
     assert.equal(await read('document.querySelector("#export-preset").value'), 'project');
     const options = await read('[...document.querySelector("#export-preset").options].map(o => [o.value, o.text])');
@@ -231,7 +241,7 @@ async function scenario(root, phase) {
     }
     await click('#export-settings-preview');
     await wait(
-      '!operation && document.querySelector("#preview").videoWidth===1080 && document.querySelector("#preview").videoHeight===1080',
+      '!operation && document.querySelector("#ce-player").videoWidth===1080 && document.querySelector("#ce-player").videoHeight===1080',
     );
     assert.deepEqual(await identity(), before);
     assert.equal(await read('window.workbench.getExportQueue().then(q=>q.batches.length)'), 0);
@@ -243,7 +253,7 @@ async function scenario(root, phase) {
     const first = await movies();
     assert.equal(first.length, 1);
     await fs.writeFile(path.join(root, 'first.json'), JSON.stringify({ name: first[0], hash: await hash(first[0]) }));
-    await click('#export-settings-entry');
+    await click('#ce-settings');
     await wait('document.querySelector("#export-queue-list button")?.checkVisibility()');
     assert.match(await read('document.querySelector("#export-queue-list").textContent'), /上次已完成 1 \/ 2 条，继续时复核/);
     if (process.env.JIAJIAN_EXPORT_EVIDENCE) {
@@ -273,8 +283,8 @@ async function scenario(root, phase) {
       '1',
     ]);
     await click('#export-settings-close');
-    await click('#cloud-settings-cancel');
-    await click('#command-palette-entry');
+    await click('.studio-settings-close');
+    await click('.studio-home-links [data-command=command-palette-entry]');
     await wait('document.activeElement.id==="palette-query"');
     await wc.debugger.sendCommand('Input.insertText', { text: '继续导出' });
     await wait('document.querySelector("#palette-results [role=option]")?.textContent.includes("导出设置与队列")');
