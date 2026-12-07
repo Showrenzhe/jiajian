@@ -88,13 +88,16 @@ test('标签触发 Windows 构建，安装包通过校验后发布到 GitHub 草
   const workflow = yaml.load(await fs.readFile(path.join(__dirname, '../.github/workflows/release-windows.yml'), 'utf8'));
   assert.deepEqual(workflow.on.push.tags, ['v*.*.*']);
   assert.equal(workflow.on.workflow_dispatch.inputs.tag.required, true);
-  assert.equal(workflow.permissions.contents, 'write');
+  assert.deepEqual(workflow.permissions, { contents: 'read' });
+  assert.deepEqual(workflow.jobs.release.permissions, { contents: 'write' });
+  assert.equal(workflow.jobs.release.needs, 'route');
+  assert.equal(workflow.jobs.release.if, "needs.route.outputs.kind == 'legacy'");
   assert.equal(workflow.concurrency['cancel-in-progress'], false);
   assert.match(workflow.concurrency.group, /inputs.tag .* github.ref_name/);
   const { steps, env } = workflow.jobs.release;
   assert.equal(env.RELEASE_TAG, '${{ inputs.tag || github.ref_name }}');
   const checkout = steps.find(step => step.uses?.startsWith('actions/checkout@'));
-  assert.equal(checkout.with.ref, 'refs/tags/${{ env.RELEASE_TAG }}');
+  assert.equal(checkout.with.ref, '${{ needs.route.outputs.sha }}');
   assert.equal(checkout.with['persist-credentials'], false);
   const commands = steps.map(step => step.run || '').join('\n');
   const sequence = ['merge-base --is-ancestor', '请先替换为正式公钥', 'npm ci', 'release-notes.cjs', 'prepare-release-tools.ps1',

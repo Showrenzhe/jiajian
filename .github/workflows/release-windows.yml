@@ -11,16 +11,18 @@ on:
         type: string
 
 permissions:
-  contents: write
+  contents: read
 
 concurrency:
   group: release-windows-${{ inputs.tag || github.ref_name }}
   cancel-in-progress: false
 
 jobs:
-  release:
-    runs-on: windows-2022
-    timeout-minutes: 75
+  route:
+    runs-on: ubuntu-latest
+    outputs:
+      kind: ${{ steps.channel.outputs.kind }}
+      sha: ${{ steps.channel.outputs.sha }}
     env:
       RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
     steps:
@@ -33,6 +35,56 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           ref: refs/tags/${{ env.RELEASE_TAG }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: 按标签内的发布清单选择构建方式
+        id: channel
+        shell: pwsh
+        run: |
+          $sha = git rev-parse HEAD
+          if ($LASTEXITCODE -ne 0) { throw '无法读取标签提交。' }
+          "sha=$sha" >> $env:GITHUB_OUTPUT
+          if (Test-Path -LiteralPath "release-notes/$env:RELEASE_TAG.native.json") {
+            if ($env:RELEASE_TAG -cnotmatch '-preview\.\d+$') { throw '原生清单仅用于预览标签。' }
+            git merge-base --is-ancestor HEAD refs/remotes/origin/release/preview
+            if ($LASTEXITCODE -ne 0) { throw '原生预览提交必须已合入 release/preview。' }
+            'kind=native' >> $env:GITHUB_OUTPUT
+          } else {
+            'kind=legacy' >> $env:GITHUB_OUTPUT
+          }
+
+  native:
+    needs: route
+    if: needs.route.outputs.kind == 'native'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          ref: ${{ needs.route.outputs.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: '24'
+      - name: 核对 GitHub 原生预览发布说明与五项附件
+        env:
+          RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
+          GITHUB_TOKEN: ${{ github.token }}
+        run: node scripts/verify-native-preview.cjs "$RELEASE_TAG"
+
+  release:
+    needs: route
+    if: needs.route.outputs.kind == 'legacy'
+    permissions:
+      contents: write
+    runs-on: windows-2022
+    timeout-minutes: 75
+    env:
+      RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          ref: ${{ needs.route.outputs.sha }}
           fetch-depth: 0
           persist-credentials: false
       - name: 确认标签提交已合入对应的发布分支
