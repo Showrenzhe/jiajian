@@ -1,16 +1,20 @@
 /* Keep native top-layer dismissal and focus handling. Discrete display and
    overlay transitions keep the surface in place until the last visible frame. */
 :root {
-  --menu-enter: 170ms;
-  --menu-exit: 115ms;
-  --menu-ease: cubic-bezier(.22, .78, .22, 1);
+  --menu-enter: 240ms;
+  --menu-exit: 150ms;
+  --menu-ease: cubic-bezier(.22, 1, .36, 1);
+  --menu-spring: linear(
+    0, 0.094, 0.303, 0.54, 0.752, 0.914, 1.02, 1.076, 1.094, 1.089,
+    1.07, 1.048, 1.027, 1.011, 1, 0.993, 0.991, 0.991, 0.993, 0.995, 1
+  );
 }
 
 dialog, dialog::backdrop, .glass--thick {
-  --menu-enter: 200ms;
-  --menu-exit: 140ms;
-  --menu-ease: cubic-bezier(.2, .8, .2, 1);
-  --menu-fade: var(--menu-ease);
+  --menu-enter: 260ms;
+  --menu-exit: 160ms;
+  --menu-ease: cubic-bezier(.23, 1, .32, 1);
+  --menu-fade: ease-out;
 }
 
 /* Dialogs close natively so focus, Escape and nested modals stay in the
@@ -20,7 +24,7 @@ dialog, dialog::backdrop, .glass--thick {
     position: fixed;
     inset: 0;
     opacity: 0;
-    scale: .978;
+    scale: .94;
     transition: opacity var(--menu-exit) var(--menu-fade), scale var(--menu-exit) var(--menu-ease),
       display var(--menu-exit) allow-discrete, overlay var(--menu-exit) allow-discrete;
   }
@@ -31,13 +35,17 @@ dialog, dialog::backdrop, .glass--thick {
   }
   dialog:not(.color-wheel-panel)[open] { opacity: 1; scale: 1; }
   dialog:not(.color-wheel-panel)[open]::backdrop { opacity: 1; }
-  dialog:not(.color-wheel-panel)[open], dialog:not(.color-wheel-panel)[open]::backdrop {
-    transition-duration: var(--menu-enter);
+  dialog:not(.color-wheel-panel)[open] {
+    transition: opacity 200ms ease-out, scale 480ms var(--menu-spring),
+      display 480ms allow-discrete, overlay 480ms allow-discrete;
+  }
+  dialog:not(.color-wheel-panel)[open]::backdrop {
+    transition-duration: 200ms;
   }
   dialog:not(.color-wheel-panel, [open]) { interactivity: inert; }
   dialog:not(.color-wheel-panel, [open]), dialog:not(.color-wheel-panel, [open])::backdrop { pointer-events: none; }
   @starting-style {
-    dialog:not(.color-wheel-panel)[open] { opacity: 0; scale: .978; }
+    dialog:not(.color-wheel-panel)[open] { opacity: 0; scale: .94; }
     dialog:not(.color-wheel-panel)[open]::backdrop { opacity: 0; }
   }
   :is(dialog, .montage-inspector) details::details-content {

@@ -1,46 +1,899 @@
-/* Keep the existing theme clock and its ink/surface pair during theme changes. */
+/* 佳剪 Route 3 Hybrid Liquid Glass System (v2 — Full Liquid Glass Motion Suite)
+ * Micro-controls (Switch, Tabs, Slider, Checkbox, Hero/CTA GlassButton): real WebGL2 optical lenses.
+ * Floating overlays (Menus, Dialogs, Transport, Home Dock, Toast, Select Pickers): Apple SURFACE_CARD CSS glass.
+ * Panels stay clean opaque surfaces (light #FFFFFF on #EFEFF4, dark #202227 on #17181c).
+ */
 :root {
+  /* Apple Liquid Glass palette (keeps smooth theme clock via --appearance-color) */
+  --canvas: --appearance-color(#efeff4, #17181c);
+  --surface: --appearance-color(#ffffff, #202227);
   --surface-solid: var(--surface);
+  --well: --appearance-color(#f0f1f5, #2a2d35);
+  --hairline: --appearance-color(rgb(0 0 0 / 9%), rgb(255 255 255 / 11%));
+  --action-fill: --appearance-color(#0070e0, #3291ff);
+  --blue-hover: --appearance-color(#005ec2, #4da3ff);
+  --focus-ring: --appearance-color(#3291ff, #7bb8ff);
+  --wallpaper-start: --appearance-color(#e8ecf4, #1c202a);
+  --wallpaper-end: --appearance-color(#f5f5f8, #141519);
+
+  /* SURFACE_CARD frosted glass optics (identical filter in light & dark for visual parity) */
+  --lg-blur: 12px;
+  --lg-saturate: 165%;
+  --lg-optics: blur(var(--lg-blur)) saturate(var(--lg-saturate));
+  --glass-base: --appearance-color(#ffffff, #181a20);
+  --glass-surface: color-mix(in srgb, var(--glass-base) 70%, transparent);
+  --sheet-opacity: 84%;
+  --sheet-surface: color-mix(in srgb, var(--glass-base) var(--sheet-opacity), transparent);
   --lg-tint: var(--sheet-surface);
-  --lg-tint-thick: color-mix(in srgb, var(--glass-base) 91%, transparent);
-  --lg-rim: var(--glass-edge);
-  --lg-rim-hi: --appearance-color(rgb(255 255 255 / 44%), rgb(219 233 247 / 10%));
-  --lg-inner: inset 0 1px 0 var(--lg-rim-hi);
+  --lg-tint-thick: color-mix(in srgb, var(--glass-base) 86%, transparent);
+  --lg-rim: --appearance-color(rgb(0 0 0 / 9%), rgb(255 255 255 / 18%));
+  --lg-rim-hi: --appearance-color(rgb(255 255 255 / 92%), rgb(255 255 255 / 22%));
+  --lg-rim-lo: --appearance-color(rgb(0 0 0 / 5%), rgb(0 0 0 / 42%));
+  --lg-spec: --appearance-color(rgb(255 255 255 / 90%), rgb(255 255 255 / 34%));
+  --lg-inner: inset 0 1px 0.5px var(--lg-rim-hi), inset 0 0 0 0.5px var(--lg-rim-lo);
+  --glass-edge: var(--lg-rim);
+  --glass-shadow:
+    0 6px 20px --appearance-color(rgb(0 0 0 / 7%), rgb(0 0 0 / 32%)),
+    0 1px 3px --appearance-color(rgb(0 0 0 / 5%), rgb(0 0 0 / 26%));
+  --sheet-shadow:
+    0 16.5px 36px --appearance-color(rgb(0 0 0 / 10%), rgb(0 0 0 / 42%)),
+    0 26.4px 55.9px --appearance-color(rgb(0 0 0 / 8%), rgb(0 0 0 / 30%));
+  --lg-dialog-shadow:
+    0 28px 70px --appearance-color(rgb(0 0 0 / 16%), rgb(0 0 0 / 52%)),
+    0 4px 14px --appearance-color(rgb(0 0 0 / 6%), rgb(0 0 0 / 30%));
   --lg-shadow: var(--sheet-shadow);
-  --r-card: 16px;
-  --r-control: 10px;
+  --glass-filter: var(--lg-optics);
+  --titlebar-fill: var(--glass-surface);
+
+  /* Radii & exact PRESS spring curve (omega 16, zeta 0.6) */
+  --r-card: 22px;
+  --r-dialog: 28px;
+  --r-menu: 20px;
+  --r-control: 12px;
   --r-pill: 999px;
+  --lg-press-spring: linear(
+    0, 0.094, 0.303, 0.54, 0.752, 0.914, 1.02, 1.076, 1.094, 1.089,
+    1.07, 1.048, 1.027, 1.011, 1, 0.993, 0.991, 0.991, 0.993, 0.995, 1
+  );
 }
 
-/* The three menu IDs also match legacy ID-based surface rules. All sheets,
-   including dynamically created ones, retain their geometry while exiting. */
+/* Crisp dark/light text polarity over frosted surfaces (WCAG AA >= 4.5:1 on black/white media) */
+:is(#draft-context-menu, #material-context-menu, #video-track-menu, dialog.glass) {
+  --ink: --appearance-ink(#1d1d1f, #f5f5f7);
+  --secondary-ink: --appearance-ink(#42464f, #d4d8e2);
+}
+
+/* ───────── Shared Floating Glass Overlays (Menus, Dialogs, Titlebar Pills) ───────── */
 :is(.glass, dialog, #draft-context-menu, #material-context-menu, #video-track-menu) {
   color: var(--ink);
   background: var(--lg-fill, var(--lg-tint));
-  backdrop-filter: var(--lg-filter, blur(var(--lg-blur)) saturate(var(--lg-saturate)));
+  backdrop-filter: var(--lg-filter, var(--lg-optics));
   border: 1px solid var(--lg-rim);
   border-radius: var(--lg-radius, var(--r-card));
   box-shadow: var(--lg-elevation, var(--lg-inner), var(--lg-shadow));
 }
+
 .glass--thick {
   --lg-tint: var(--lg-tint-thick);
-  --lg-blur: 22px;
-  --lg-radius: 14px;
+  --lg-radius: var(--r-menu);
 }
+
 .glass--pill {
   --lg-radius: var(--r-pill);
   --lg-shadow: var(--glass-shadow);
 }
+
+dialog.glass {
+  --lg-radius: var(--r-dialog);
+  --lg-shadow: var(--lg-dialog-shadow);
+}
+
+:is(#draft-context-menu, #material-context-menu, #video-track-menu, #timeline-more-menu, #player-more-menu) {
+  --lg-radius: var(--r-menu);
+  padding: 6px;
+}
+
+:is(#draft-context-menu, #material-context-menu, #video-track-menu, #timeline-more-menu, #player-more-menu) button {
+  border-radius: var(--r-control);
+  transition: background-color 140ms ease, color 140ms ease;
+}
+
 :is(dialog:not(.color-wheel-panel), #draft-context-menu, #material-context-menu, #video-track-menu)
   :is(button, select, textarea, input:not([type]), input:is([type="text"], [type="number"], [type="url"], [type="password"], [type="search"])) {
   border-radius: var(--r-control);
 }
-.titlebar .glass {
-  --ink-surface: --over(var(--lg-tint), var(--titlebar-base), var(--sheet-opacity));
-  padding-inline: 10px;
-  transition-property: scale;
+
+/* ───────── GlassMenu Staggered Blur-to-Sharp Item Reveal ───────── */
+@keyframes lg-menu-item-in {
+  from {
+    opacity: 0;
+    translate: 0 5px;
+    filter: blur(3px);
+  }
+  to {
+    opacity: 1;
+    translate: 0 0;
+    filter: blur(0);
+  }
 }
-.titlebar .glass:hover:enabled { --lg-fill: var(--control-hover); --ink-surface: var(--lg-fill); }
+
+@media (prefers-reduced-motion: no-preference) {
+  :root:not([data-glass="off"]) :is(#draft-context-menu, #material-context-menu, #video-track-menu, #timeline-more-menu, #player-more-menu):popover-open button {
+    animation: lg-menu-item-in 240ms cubic-bezier(.22, 1, .36, 1) both;
+    animation-delay: calc(var(--lg-item-i, 0) * 32ms);
+  }
+}
+
+/* ───────── Titlebar & Tactile Glass Buttons (Gel-Pull + Wobble + Internal Press LIGHT) ───────── */
+.titlebar .glass {
+  --lg-tint: --appearance-color(rgb(255 255 255 / 74%), rgb(42 46 54 / 74%));
+  --ink-surface: --over(var(--lg-tint), var(--titlebar-base), 74%);
+  padding-inline: 11px;
+  transition: background-color 150ms ease, box-shadow 200ms ease;
+}
+.titlebar .glass:hover:enabled {
+  --lg-fill: --appearance-color(rgb(255 255 255 / 94%), rgb(58 63 74 / 88%));
+  --ink-surface: var(--lg-fill);
+}
+
+/* Apply JS-driven Gel-Pull + Out-of-Phase Wobble transform cleanly (0 at rest) */
+:is(
+  .titlebar .glass,
+  #home-create,
+  #home-open-project,
+  #home-montage,
+  #home-local-tools .home-entry-card,
+  #project-new,
+  #scene-split-submit,
+  #import-materials,
+  #open-project,
+  #save-project,
+  #prepare-preview,
+  #export-settings-entry,
+  #start-export,
+  #panel-layout-toggle,
+  #player-play,
+  #timeline-more,
+  .track-toolbar > .track-edit-actions > button,
+  .track-match-actions > button
+) {
+  transform: translate3d(var(--lg-tx, 0px), var(--lg-ty, 0px), 0) scale(var(--lg-sx, 1), var(--lg-sy, 1));
+}
+
+/* Internal press illumination (LIGHT from engine.ts) on glass buttons */
+:is(
+  .titlebar .glass,
+  #home-local-tools .home-entry-card,
+  #open-project,
+  #save-project,
+  #prepare-preview,
+  #export-settings-entry,
+  #panel-layout-toggle,
+  #timeline-more,
+  .editor-output .export-actions > button
+) {
+  position: relative;
+  overflow: hidden;
+}
+:is(
+  .titlebar .glass,
+  #home-local-tools .home-entry-card,
+  #open-project,
+  #save-project,
+  #prepare-preview,
+  #export-settings-entry,
+  #panel-layout-toggle,
+  #timeline-more,
+  .editor-output .export-actions > button
+)::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  pointer-events: none;
+  background: radial-gradient(
+    96px circle at var(--lg-press-x, 50%) var(--lg-press-y, 50%),
+    --appearance-color(rgb(255 255 255 / 38%), rgb(255 255 255 / 22%)),
+    transparent 70%
+  );
+  opacity: 0;
+  transition: opacity 420ms ease-out;
+}
+:is(
+  .titlebar .glass,
+  #home-local-tools .home-entry-card,
+  #open-project,
+  #save-project,
+  #prepare-preview,
+  #export-settings-entry,
+  #panel-layout-toggle,
+  #timeline-more,
+  .editor-output .export-actions > button
+)[data-lg-pressed]::before {
+  opacity: 1;
+  transition-duration: 100ms;
+}
+
+/* Primary tinted glass CTAs (WebGL2 optical lens when full, crisp glossy pill fallback in lite/off) */
+:is(#home-create, #home-open-project, #home-montage, #start-export) {
+  position: relative;
+  overflow: visible;
+  isolation: isolate;
+}
+:is(#home-create, #home-open-project, #home-montage, #start-export) > :not(.lg-gl-canvas, .lg-action-drop) {
+  position: relative;
+  z-index: 1;
+}
+:root[data-lg-webgl="on"] :is(#home-create, #home-open-project, #home-montage, #start-export)[data-lg-glass-btn]:has(> .lg-btn-canvas) {
+  background: transparent;
+  border-color: transparent;
+  box-shadow: none;
+}
+:root[data-lg-webgl="on"] :is(#home-create, #home-open-project, #home-montage, #start-export)[data-lg-glass-btn]:has(> .lg-btn-canvas)::before,
+:root[data-lg-webgl="on"] :is(#home-create, #home-open-project, #home-montage, #start-export)[data-lg-glass-btn]:has(> .lg-btn-canvas)::after {
+  display: none;
+}
+.lg-btn-canvas {
+  z-index: -1;
+}
+
+/* ───────── GlassActionButton: Floating Gooey Droplet Arrow ───────── */
+:root[data-lg-webgl="on"] #home-create[data-lg-action-btn] {
+  padding-inline-start: 18px;
+  padding-inline-end: 62px;
+}
+:root[data-lg-webgl="on"] #start-export[data-lg-action-btn] {
+  padding-inline-start: 15px;
+  padding-inline-end: 50px;
+}
+.lg-action-drop {
+  display: none;
+  position: absolute;
+  right: 0;
+  top: 50%;
+  width: 38px;
+  height: 38px;
+  align-items: center;
+  justify-content: center;
+  pointer-events: none;
+  z-index: 2;
+  transform: translate3d(0, -50%, 0);
+}
+#start-export .lg-action-drop {
+  width: 32px;
+  height: 32px;
+}
+:root[data-lg-webgl="on"] [data-lg-action-btn] > .lg-action-drop {
+  display: inline-flex;
+}
+.lg-action-drop svg {
+  width: 15px;
+  height: 15px;
+  stroke: currentColor;
+  stroke-width: 2.1;
+  fill: none;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+/* ───────── WebGL2 Single-Body GlassButtonGroup + `reveal` Hover Labels ───────── */
+[data-lg-group] {
+  position: relative;
+  isolation: isolate;
+}
+:root[data-lg-webgl="on"] [data-lg-group]:has(> .lg-group-canvas) {
+  background: transparent;
+  border-color: transparent;
+  box-shadow: none;
+}
+.lg-group-canvas {
+  z-index: -1;
+}
+:root[data-lg-webgl="on"] .material-entry-actions[data-lg-group] button {
+  background: transparent;
+  border-color: transparent;
+  box-shadow: none;
+}
+:root[data-lg-webgl="on"] .material-entry-actions[data-lg-group] button:hover:enabled {
+  background: --appearance-color(rgb(0 0 0 / 5%), rgb(255 255 255 / 8%));
+}
+:root[data-lg-webgl="on"] .workbench-actions .project-actions[data-lg-group] {
+  padding: 2px 4px;
+  border-radius: var(--r-pill);
+}
+:root[data-lg-webgl="on"] .workbench-actions .project-actions[data-lg-group] > button {
+  background: transparent;
+  border-color: transparent;
+  box-shadow: none;
+}
+:root[data-lg-webgl="on"] .workbench-actions .project-actions[data-lg-group] > button:hover:enabled {
+  background: --appearance-color(rgb(0 0 0 / 5.5%), rgb(255 255 255 / 9%));
+}
+
+/* GlassButtonGroup `reveal`: icon-only button expands smoothly to reveal its Chinese word on hover/focus */
+[data-lg-reveal] {
+  width: auto !important;
+  min-width: 29px;
+  padding-inline: 6px !important;
+  gap: 0 !important;
+  transition: gap 320ms cubic-bezier(.4, 0, .6, 1), padding 320ms cubic-bezier(.4, 0, .6, 1), background-color 150ms ease;
+}
+[data-lg-reveal] > .lg-reveal-word {
+  display: inline-grid;
+  grid-template-columns: 0fr;
+  opacity: 0;
+  font-size: 12px;
+  font-weight: 550;
+  white-space: nowrap;
+  pointer-events: none;
+  transition: grid-template-columns 320ms cubic-bezier(.4, 0, .6, 1), opacity 220ms ease, margin 320ms cubic-bezier(.4, 0, .6, 1);
+}
+[data-lg-reveal] > .lg-reveal-word > span {
+  overflow: hidden;
+  min-width: 0;
+}
+:root:not([data-glass="off"]) [data-lg-reveal]:is(:hover, :focus-visible):enabled > .lg-reveal-word {
+  grid-template-columns: 1fr;
+  opacity: 1;
+  margin-inline-start: 4px;
+}
+
+/* ───────── WebGL2 GlassSelect (Authentic Stretching & Snapping Gooey Neck!) ───────── */
+.lg-select-host {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  min-width: 0;
+  max-width: 100%;
+}
+.lg-select-host[hidden] {
+  display: none !important;
+}
+.lg-select-host.lg-select-overlay {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+}
+.lg-select-host.lg-select-overlay > .lg-select-trigger {
+  position: absolute;
+  inset: 0;
+  min-height: 0;
+  padding: 0;
+  opacity: 0;
+  border: 0;
+  background: transparent;
+  box-shadow: none;
+}
+:is(.materials-toolbar, .cloud-settings-field, .narration-review-field, .caption-field) > .lg-select-host {
+  width: 100%;
+}
+.app-frame[data-mode="montage"] .inspector-body .settings-grid .lg-select-host {
+  width: 54%;
+  flex: none;
+}
+.app-frame[data-mode="montage"] .inspector-body .line-field > .lg-select-host {
+  width: 54%;
+  flex: none;
+}
+.app-frame[data-mode="montage"] .inspector-body :is(.settings-grid, .line-field, .caption-field) .lg-select-trigger {
+  min-height: 27px;
+  padding: 2px 8px 2px 10px;
+  font-size: 12px;
+}
+.cloud-settings-field > .lg-select-host > .lg-select-trigger {
+  min-height: 36px;
+}
+#track-more-options .lg-select-host[data-lg-for="track-height"] {
+  grid-column: 2 / -1;
+  justify-self: end;
+  width: 72px;
+}
+.lg-select-host[data-lg-for="panel-layout-preset"] {
+  width: auto;
+  max-width: 9.5em;
+}
+.lg-select-host[data-lg-for="panel-layout-preset"] > .lg-select-trigger {
+  min-height: 32px;
+  padding: 4px 10px 4px 12px;
+}
+:root[data-lg-webgl="on"] .timeline-view-picker > .ui-icon {
+  display: none;
+}
+.timeline-view-picker > .lg-select-host > .lg-select-trigger {
+  min-height: 28px;
+  padding: 2px 8px 2px 10px;
+  background: transparent;
+  border-color: transparent;
+  box-shadow: none;
+}
+.timeline-view-picker > .lg-select-host > .lg-select-trigger:hover:enabled {
+  background: --appearance-color(rgb(0 0 0 / 5.5%), rgb(255 255 255 / 9%));
+}
+.lg-select-native {
+  width: 100%;
+  min-width: 0;
+}
+:root[data-lg-webgl="on"] .lg-select-native {
+  position: absolute;
+  inset: 0;
+  z-index: 2;
+  width: 100%;
+  height: 100%;
+  margin: 0;
+  opacity: 0.001;
+  cursor: pointer;
+  pointer-events: auto;
+}
+:root[data-lg-webgl="on"] .lg-select-native:disabled {
+  cursor: not-allowed;
+}
+.lg-select-trigger {
+  display: none;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  width: 100%;
+  min-height: 30px;
+  padding: 4px 10px 4px 12px;
+  border: 1px solid var(--lg-rim);
+  border-radius: var(--r-pill);
+  background: --appearance-color(rgb(255 255 255 / 86%), rgb(44 47 56 / 86%));
+  color: var(--ink);
+  font-size: 13px;
+  font-weight: 550;
+  box-shadow: var(--lg-inner), 0 2px 8px --appearance-color(rgb(0 0 0 / 5%), rgb(0 0 0 / 24%));
+  pointer-events: none;
+  user-select: none;
+  transition: background-color 150ms ease, border-color 150ms ease, transform 280ms var(--lg-press-spring);
+}
+:root[data-lg-webgl="on"] .lg-select-trigger {
+  display: inline-flex;
+}
+.lg-select-host:has(> .lg-select-native:hover:enabled) > .lg-select-trigger {
+  background: --appearance-color(#ffffff, #383c48);
+  transform: scale(1.025);
+}
+.lg-select-host:has(> .lg-select-native:active:enabled) > .lg-select-trigger {
+  transform: scale(0.985);
+  transition-duration: 80ms;
+}
+.lg-select-host:has(> .lg-select-native:focus-visible) > .lg-select-trigger {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 1px;
+}
+.lg-select-trigger.lg-select-settle {
+  transform: scale(1.035);
+}
+.lg-select-trigger.lg-select-covered {
+  opacity: 0;
+}
+.lg-select-trigger:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+.lg-select-value {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-width: 0;
+}
+.lg-select-chev {
+  display: inline-flex;
+  flex: none;
+  opacity: 0.65;
+  transition: transform 280ms var(--lg-press-spring);
+}
+.lg-select-trigger.lg-select-open .lg-select-chev,
+.lg-select-portal.lg-portal-open .lg-select-ghost .lg-select-chev {
+  transform: rotate(180deg);
+}
+.lg-select-chev svg {
+  width: 14px;
+  height: 14px;
+  stroke: currentColor;
+  stroke-width: 2;
+  fill: none;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+/* Top-layer popover="manual" portal: sits cleanly above even modal <dialog>s, 0 backdrop-filter! */
+.lg-select-portal {
+  position: fixed;
+  inset: auto;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  box-shadow: none;
+  backdrop-filter: none;
+  overflow: visible;
+  pointer-events: none;
+  color: var(--ink);
+}
+.lg-select-portal::backdrop {
+  display: none;
+}
+.lg-popup-canvas {
+  z-index: 0;
+}
+.lg-select-ghost {
+  position: absolute;
+  z-index: 2;
+  display: none;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  box-sizing: border-box;
+  border-radius: var(--r-pill);
+  color: var(--ink);
+  font-weight: 550;
+  pointer-events: auto;
+  cursor: pointer;
+  user-select: none;
+  transform-origin: center center;
+}
+.lg-select-portal[data-lg-webgl-state="on"] .lg-select-ghost:not(.lg-select-ghost-overlay) {
+  display: inline-flex;
+}
+.lg-select-listbox {
+  position: absolute;
+  left: 0;
+  z-index: 2;
+  display: grid;
+  gap: 2px;
+  padding: 6px;
+  border-radius: 20px;
+  box-sizing: border-box;
+  overflow-y: auto;
+  pointer-events: auto;
+  opacity: var(--lg-out, 0);
+}
+.lg-select-portal[data-lg-webgl-state="off"] .lg-select-listbox,
+:root[data-lg-webgl="off"] .lg-select-listbox {
+  background: --appearance-color(#ffffff, #1e2028);
+  border: 1px solid var(--lg-rim);
+  box-shadow: var(--sheet-shadow);
+}
+.lg-select-option {
+  --lg-in: clamp(0, calc((var(--lg-items, 0) - var(--lg-i, 0) * var(--lg-gap, 0.06)) / var(--lg-fade, 0.22)), 1);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  width: 100%;
+  min-height: 34px;
+  padding: 5px 12px;
+  border: 0;
+  border-radius: 12px;
+  background: transparent;
+  color: --appearance-ink(#1d1d1f, #f5f5f7);
+  font-size: 13px;
+  font-weight: 500;
+  text-align: left;
+  cursor: pointer;
+  opacity: calc(var(--lg-base, 1) * var(--lg-in));
+  translate: 0 calc((1 - var(--lg-in)) * 6px);
+  transition: background-color 120ms ease;
+}
+.lg-select-option[data-disabled] {
+  --lg-base: 0.4;
+  cursor: not-allowed;
+}
+.lg-select-option:hover:enabled,
+.lg-select-option[data-highlighted="true"]:enabled {
+  background: --appearance-color(rgb(0 0 0 / 7%), rgb(255 255 255 / 12%));
+}
+.lg-select-option[aria-selected="true"] {
+  background: --appearance-color(rgb(0 112 224 / 14%), rgb(50 145 255 / 26%));
+  color: --appearance-ink(#005ec2, #8cc4ff);
+  font-weight: 600;
+}
+.lg-select-option[aria-selected="true"]::after {
+  content: "✓";
+  font-size: 12px;
+  margin-inline-start: 8px;
+}
+
+/* ───────── GlassBadge: Glossy Flowing Pill for Version & Format Tags ───────── */
+.brand small {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 8px;
+  border-radius: var(--r-pill);
+  border: 0.5px solid var(--lg-rim);
+  background: --appearance-color(rgb(50 145 255 / 12%), rgb(50 145 255 / 22%));
+  color: var(--system-blue);
+  font-size: 11px;
+  font-weight: 600;
+  box-shadow: inset 0 1px 0 rgb(255 255 255 / 45%);
+}
+
+/* ───────── GlassSweep: Iridescent Refractive Wave on Theme Change ───────── */
+@keyframes lg-sweep-across {
+  0% {
+    opacity: 0;
+    transform: translate3d(-110%, -20%, 0) skewX(-18deg);
+  }
+  25% {
+    opacity: 0.85;
+  }
+  100% {
+    opacity: 0;
+    transform: translate3d(130%, 20%, 0) skewX(-18deg);
+  }
+}
+.lg-theme-sweep {
+  position: fixed;
+  inset: -20%;
+  z-index: 9999;
+  pointer-events: none;
+  background: linear-gradient(
+    90deg,
+    transparent 0%,
+    rgb(50 145 255 / 9%) 34%,
+    rgb(142 197 255 / 15%) 50%,
+    rgb(191 90 242 / 8%) 66%,
+    transparent 100%
+  );
+  filter: blur(26px);
+  animation: lg-sweep-across 520ms cubic-bezier(.22, 1, .36, 1) forwards;
+}
+
+:is(#home-create, .home-entry-primary, #start-export, #project-new, #scene-split-submit, #import-materials) {
+  border-radius: var(--r-pill);
+  box-shadow:
+    inset 0 1px 0.5px rgb(255 255 255 / 38%),
+    0 4px 14px color-mix(in srgb, var(--action-fill) 28%, transparent);
+}
+:root[data-theme="dark"] #home-create {
+  color: #ffffff;
+}
+#home-montage.home-entry-primary {
+  border-radius: 14px;
+}
+
+/* Editor top workbench buttons as crisp rounded glass pills */
+.app-frame[data-mode="montage"] :is(#open-project, #save-project, #prepare-preview, #export-settings-entry, #panel-layout-toggle) {
+  border-radius: var(--r-pill);
+  border: 1px solid var(--lg-rim);
+  background: --appearance-color(rgb(255 255 255 / 86%), rgb(44 47 56 / 86%));
+  box-shadow: var(--lg-inner), 0 2px 8px --appearance-color(rgb(0 0 0 / 5%), rgb(0 0 0 / 24%));
+}
+.app-frame[data-mode="montage"] :is(#open-project, #save-project, #prepare-preview, #export-settings-entry, #panel-layout-toggle):hover:enabled {
+  background: --appearance-color(#ffffff, #383c48);
+}
+
+/* ───────── GlassButtonGroup Shared Swell & Pointer Specular Rim ───────── */
+:is(.material-entry-actions, .timeline-header .track-toolbar, #player-transport, #home-local-tools, .workbench-actions .project-actions) {
+  position: relative;
+}
+.material-entry-actions {
+  border-radius: 16px;
+  border: 1px solid var(--lg-rim);
+  background: --appearance-color(rgb(244 245 248 / 92%), rgb(38 41 49 / 92%));
+  box-shadow: var(--lg-inner), 0 4px 14px --appearance-color(rgb(0 0 0 / 5%), rgb(0 0 0 / 24%));
+}
+.material-entry-actions button {
+  border-radius: 12px;
+  transition: background-color 150ms ease, transform 320ms var(--lg-press-spring);
+}
+.material-entry-actions button:active:enabled {
+  transform: scale(0.96);
+  transition-duration: 80ms;
+}
+
+.app-frame[data-mode="montage"] .timeline-header .track-toolbar {
+  border-radius: var(--r-pill);
+  padding: 3px 6px;
+  border: 1px solid var(--lg-rim);
+  background: --appearance-color(rgb(246 247 250 / 95%), rgb(38 41 49 / 95%));
+  box-shadow: var(--lg-inner), 0 2px 10px --appearance-color(rgb(0 0 0 / 5%), rgb(0 0 0 / 22%));
+}
+.app-frame[data-mode="montage"] .timeline-header .track-toolbar button {
+  border-radius: var(--r-pill);
+}
+
+/* Pointer-following specular rim edge on shared GlassButtonGroups (0 backdrop-filter!) */
+:root[data-glass="full"] :is(.material-entry-actions, .timeline-header .track-toolbar, #player-transport, #home-local-tools)::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  padding: 1.2px;
+  pointer-events: none;
+  background: radial-gradient(
+    130px circle at var(--lg-mx, 50%) var(--lg-my, 0%),
+    var(--lg-spec),
+    transparent 65%
+  );
+  -webkit-mask: linear-gradient(#000 0 0) content-box exclude, linear-gradient(#000 0 0);
+  opacity: 0;
+  transition: opacity 280ms ease;
+}
+:root[data-glass="full"] :is(.material-entry-actions, .timeline-header .track-toolbar, #player-transport, #home-local-tools):hover::after {
+  opacity: 0.9;
+}
+
+/* Plain opaque workspace panels (HIG & layout.md: glass on controls, plain panels) */
+.app-frame[data-mode="montage"] .panel-layout-pane {
+  border-radius: 16px;
+}
+
+/* Floating player transport capsule */
+.app-frame[data-mode="montage"] #player-transport {
+  --workspace-tool-fill: var(--lg-tint);
+  --workspace-tool-edge: var(--lg-rim);
+  --workspace-tool-inner: var(--lg-inner), var(--glass-shadow);
+  padding: 2px 12px;
+  border-radius: var(--r-pill);
+}
+
+/* Home floating local tools dock */
+#home-local-tools {
+  border-radius: var(--r-card);
+  padding: 8px;
+  box-shadow: var(--lg-inner), var(--glass-shadow);
+}
+#home-local-tools .home-entry-card {
+  border-radius: 14px;
+}
+
+/* Home sidebar pills & Draft cards tactile lift */
+.tabs button {
+  border-radius: 12px;
+  transition: background-color 160ms ease, color 160ms ease, transform 320ms var(--lg-press-spring);
+}
+.tabs button:active:enabled {
+  transform: scale(0.97);
+  transition-duration: 80ms;
+}
+.tabs button[aria-current="page"] {
+  box-shadow: var(--lg-inner), 0 2px 8px --appearance-color(rgb(0 0 0 / 5%), rgb(0 0 0 / 24%));
+}
+
+.draft-card {
+  border-radius: 16px;
+  transition: transform 340ms var(--lg-press-spring), box-shadow 220ms ease;
+}
+@media (prefers-reduced-motion: no-preference) {
+  :root:not([data-glass="off"]) .draft-card:hover {
+    transform: translateY(-2px);
+    box-shadow: 0 10px 26px --appearance-color(rgb(0 0 0 / 9%), rgb(0 0 0 / 36%));
+  }
+  :root:not([data-glass="off"]) .draft-card:active {
+    transform: scale(0.985);
+    transition-duration: 90ms;
+  }
+}
+
+/* ───────── GlassSearch with Budding Clear Droplet (dropletOut / dropletIn) ───────── */
+:is(.draft-search-box, .material-search-box) {
+  position: relative;
+  border-radius: var(--r-pill);
+  transition: box-shadow 200ms ease, border-color 200ms ease, background-color 200ms ease;
+}
+:is(.draft-search-box, .material-search-box):focus-within {
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--focus-ring) 26%, transparent), var(--lg-inner);
+}
+:is(.draft-search-box, .material-search-box) input[type="search"]::-webkit-search-cancel-button {
+  -webkit-appearance: none;
+  appearance: none;
+}
+.lg-search-clear {
+  position: absolute;
+  right: 5px;
+  top: 50%;
+  width: 22px;
+  height: 22px;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  place-items: center;
+  border: 0.5px solid var(--lg-rim);
+  border-radius: 50%;
+  background: --appearance-color(rgb(255 255 255 / 92%), rgb(68 72 84 / 92%));
+  color: var(--secondary-ink);
+  font-size: 14px;
+  line-height: 1;
+  box-shadow: var(--lg-inner), 0 2px 6px rgb(0 0 0 / 10%);
+  transform: translate3d(8px, -50%, 0) scale(0.35);
+  opacity: 0;
+  filter: blur(4px);
+  pointer-events: none;
+  transition:
+    transform 360ms var(--lg-press-spring),
+    opacity 180ms ease,
+    filter 200ms ease,
+    background-color 140ms ease;
+}
+.lg-has-value > .lg-search-clear {
+  transform: translate3d(0, -50%, 0) scale(1);
+  opacity: 1;
+  filter: blur(0);
+  pointer-events: auto;
+}
+.lg-search-clear:hover {
+  background: --appearance-color(#ffffff, #505564);
+  color: var(--ink);
+}
+.lg-search-clear:active {
+  transform: translate3d(0, -50%, 0) scale(0.88);
+}
+
+/* ───────── GlassSelect Frosted Optical Dropdown Pickers ───────── */
+@supports (appearance: base-select) and selector(::picker(select)) {
+  select::picker(select) {
+    padding: 5px;
+    border: 1px solid var(--lg-rim);
+    border-radius: 18px;
+    background: var(--lg-tint-thick);
+    color: var(--ink);
+    box-shadow: var(--lg-inner), var(--sheet-shadow);
+  }
+  :root[data-glass="full"] select:open::picker(select) {
+    backdrop-filter: var(--lg-optics);
+  }
+  select:not([multiple], [size]:not([size="1"], [size="0"])) option {
+    padding: 6px 10px;
+    border-radius: 10px;
+    transition: background-color 120ms ease;
+  }
+  :root[data-glass="off"] select::picker(select) {
+    background: var(--surface-solid);
+    border-color: var(--hairline);
+    box-shadow: var(--glass-shadow);
+    backdrop-filter: none;
+  }
+}
+
+/* ───────── GlassAccordion Collapsible Sections (<details>) ───────── */
+:is(.montage-inspector, dialog) details {
+  border-radius: 14px;
+  transition: background-color 200ms ease, border-color 200ms ease;
+}
+:is(.montage-inspector, dialog) details > summary {
+  border-radius: 12px;
+  transition: background-color 150ms ease, color 150ms ease;
+}
+@media (prefers-reduced-motion: no-preference) {
+  :is(dialog, .montage-inspector) details::details-content {
+    filter: blur(2px);
+    transition:
+      block-size 320ms cubic-bezier(.22, 1, .36, 1),
+      opacity 260ms ease-out,
+      filter 260ms ease-out,
+      content-visibility 320ms allow-discrete;
+  }
+  :is(dialog, .montage-inspector) details[open]::details-content {
+    filter: blur(0);
+  }
+}
+
+/* ───────── GlassToast ARRIVE Spring Bounce ───────── */
+@keyframes lg-toast-arrive {
+  from {
+    opacity: 0;
+    transform: translateX(-50%) translateY(14px) scale(0.86);
+    filter: blur(4px);
+  }
+  to {
+    opacity: 1;
+    transform: translateX(-50%) translateY(0) scale(1);
+    filter: blur(0);
+  }
+}
+
+#workspace-toast {
+  border-radius: var(--r-pill);
+  box-shadow: var(--lg-inner), 0 10px 30px --appearance-color(rgb(0 0 0 / 10%), rgb(0 0 0 / 38%));
+}
+@media (prefers-reduced-motion: no-preference) {
+  :root:not([data-glass="off"]) #workspace-toast:not([hidden]) {
+    animation: lg-toast-arrive 460ms var(--lg-press-spring) both;
+  }
+}
+
+/* ───────── Dialog & Backdrop Rules ───────── */
 dialog::backdrop { backdrop-filter: none; }
 dialog:not(.glass), .glass--thick:not(:popover-open) { --lg-filter: none; }
 dialog:not(.glass) { --lg-fill: var(--surface-solid); }
@@ -49,32 +902,172 @@ body:is([data-preview-playing], [data-timeline-playing]) dialog {
   --lg-fill: var(--surface-solid);
 }
 
-/* Two title buttons share the window with at most two other sampled surfaces.
-   Avoid double-sampling their parent. The three persistent editing tool groups
-   sit on opaque panels and keep their existing fills and hit targets. */
-.titlebar, .app-frame[data-mode="montage"] :is(.workbench-actions, .material-entry-actions, .timeline-header .track-toolbar) {
+/* ───────── Strict <= 4 Backdrop-Filter Layer Budget ───────── */
+.titlebar,
+.app-frame[data-mode="montage"] :is(.workbench-actions, .material-entry-actions, .timeline-header .track-toolbar) {
   backdrop-filter: none;
 }
-/* The sidebar, home action, preview readout and script header relinquish their
-   slots to an open overlay. Other existing tool popovers keep their material. */
+
 body:is([data-glass-dialog], [data-tool-popover-open], [data-candidate-lifted])
   :is(.tabs, #home-open-project, .preview-readout, .script-workspace-header) {
   backdrop-filter: none;
 }
 body:is([data-glass-dialog], [data-candidate-lifted]) .titlebar .glass { --lg-filter: none; }
 
+#home-open-project, #player-pane .preview-readout { backdrop-filter: none; }
+
+@media (prefers-reduced-transparency: no-preference) and (prefers-contrast: no-preference) and (forced-colors: none) {
+  :root[data-glass="full"] body:not([data-tool-popover-open], [data-glass-dialog], [data-candidate-lifted], [data-workspace-toast])
+    :is([data-glass-surface="home"], [data-glass-surface="transport"]:not([data-idle])),
+  :root[data-glass="full"] body[data-workspace-toast]:not([data-tool-popover-open], [data-glass-dialog], [data-candidate-lifted])
+    [data-glass-surface="toast"] {
+    --workspace-filter: var(--lg-optics);
+  }
+}
+
+/* ───────── WebGL2 Optical Micro-Controls (Switch, Tabs, Slider, Checkbox) ───────── */
+.lg-gl-canvas {
+  position: absolute;
+  pointer-events: none;
+  display: none;
+}
+:root[data-lg-webgl="on"] .lg-gl-canvas {
+  display: block;
+}
+
+/* Switch: Apple proportions (50×22px) + transparent CSS track while WebGL2 lens paints */
+.inspector-body .p-switch,
+.track-tools-view .p-switch {
+  --p-switch-track-w: 50px;
+  --p-switch-track-h: 22px;
+  --p-switch-knob-w: 28px;
+  --p-switch-knob-inset: 2px;
+}
+:root[data-lg-webgl="on"] .p-switch[data-lg-bound="switch"] > input + span {
+  background: transparent;
+  overflow: visible;
+}
+:root[data-lg-webgl="on"] .p-switch[data-lg-bound="switch"] > input + span::after {
+  opacity: 0;
+}
+.lg-switch-canvas {
+  z-index: 0;
+}
+
+/* Segmented Tabs (Inspector, Timeline, Draft Views, Caption Align) */
+:is(#inspector-tabs.p-segmented, .timeline-header [role="tablist"], .draft-views, #caption-align.caption-segments)[data-lg-bound="tabs"] {
+  position: relative;
+  overflow: visible;
+  isolation: isolate;
+}
+:root[data-lg-webgl="on"] :is(#inspector-tabs.p-segmented, .timeline-header [role="tablist"], .draft-views, #caption-align.caption-segments)[data-lg-bound="tabs"] {
+  background: transparent;
+  border-color: transparent;
+  box-shadow: none;
+}
+:root[data-lg-webgl="on"] #inspector-tabs.p-segmented[data-lg-bound="tabs"]::before {
+  opacity: 0;
+}
+:root[data-lg-webgl="on"] :is(.timeline-header [role="tablist"], .draft-views)[data-lg-bound="tabs"] > button {
+  background: transparent;
+  box-shadow: none;
+}
+:root[data-lg-webgl="on"] #caption-align.caption-segments[data-lg-bound="tabs"] input:checked + * {
+  background: transparent;
+  box-shadow: none;
+}
+.lg-tabs-canvas {
+  z-index: 0;
+}
+:root[data-lg-webgl="on"] [data-lg-bound="tabs"] > :not(.lg-gl-canvas) {
+  position: relative;
+  z-index: 1;
+}
+:root[data-lg-webgl="on"] [data-lg-bound="tabs"][data-lg-traveling] > [role="tab"] {
+  color: transparent;
+}
+:root[data-lg-webgl="on"] [data-lg-bound="tabs"][data-lg-traveling] .lg-tabs-canvas {
+  z-index: 2;
+}
+
+/* Range Slider: WebGL2 wide optical convex lens on drag */
+.lg-slider-wrap {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  flex: 1 1 auto;
+  min-width: 72px;
+  height: 24px;
+}
+.lg-slider-wrap > input[type="range"] {
+  position: relative;
+  z-index: 1;
+  width: 100%;
+  margin: 0;
+  cursor: grab;
+}
+.lg-slider-wrap > input[type="range"]:active {
+  cursor: grabbing;
+}
+:root[data-lg-webgl="on"] .lg-slider-wrap > input[type="range"] {
+  opacity: 0;
+}
+:root[data-lg-webgl="on"] .lg-slider-wrap:has(> input[type="range"]:focus-visible) {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 2px;
+  border-radius: var(--r-pill);
+}
+.lg-slider-canvas {
+  z-index: 0;
+}
+
+/* Checkbox: permanent 1.2× WebGL2 optical glass cap over recessed rounded square */
+.lg-check-wrap {
+  position: relative;
+  display: inline-grid;
+  place-items: center;
+  flex: none;
+  width: 20px;
+  height: 20px;
+  vertical-align: middle;
+}
+.lg-check-wrap > input[type="checkbox"] {
+  position: relative;
+  z-index: 1;
+  width: 20px;
+  height: 20px;
+  margin: 0;
+  cursor: pointer;
+}
+:root[data-lg-webgl="on"] .lg-check-wrap > input[type="checkbox"] {
+  opacity: 0;
+}
+:root[data-lg-webgl="on"] .lg-check-wrap:has(> input[type="checkbox"]:focus-visible) {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 2px;
+  border-radius: 6px;
+}
+.lg-check-canvas {
+  z-index: 0;
+}
+
+/* ───────── Three-Tier Glass Setting & Accessibility Overrides ───────── */
 :root:is([data-glass="lite"], [data-glass="off"]) {
   --glass-filter: none;
-  --clear-optics: none;
   --lg-filter: none;
 }
-:root:is([data-glass="lite"], [data-glass="off"]) .script-workspace-header { backdrop-filter: none; }
+:root:is([data-glass="lite"], [data-glass="off"]) .script-workspace-header {
+  backdrop-filter: none;
+}
+
 :root[data-glass="off"] :is(.glass, dialog) {
   --lg-fill: var(--surface-solid);
   --lg-elevation: none;
   --lg-rim: var(--hairline);
 }
-:root[data-glass="off"] .titlebar .glass { --ink-surface: var(--surface-solid); }
+:root[data-glass="off"] .titlebar .glass {
+  --ink-surface: var(--surface-solid);
+}
 :root[data-glass="off"] {
   --titlebar-fill: var(--surface-solid);
   --glass-surface: var(--surface-solid);
@@ -84,18 +1077,6 @@ body:is([data-glass-dialog], [data-candidate-lifted]) .titlebar .glass { --lg-fi
 :root[data-glass="off"] #home-open-project { background: var(--control-fill); }
 :root[data-glass="off"] #home-open-project:hover:enabled { background: var(--control-hover); }
 
-/* Home and the monitor never appear together. Give their functional controls
-   the optical surface previously occupied by the open button and readout.
-   While an overlay is open, it takes priority over background controls. */
-#home-open-project, #player-pane .preview-readout { backdrop-filter: none; }
-@media (prefers-reduced-transparency: no-preference) and (prefers-contrast: no-preference) and (forced-colors: none) {
-  :root[data-glass="full"] body:not([data-tool-popover-open], [data-glass-dialog], [data-candidate-lifted], [data-workspace-toast])
-    :is([data-glass-surface="home"], [data-glass-surface="transport"]:not([data-idle])),
-  :root[data-glass="full"] body[data-workspace-toast]:not([data-tool-popover-open], [data-glass-dialog], [data-candidate-lifted])
-    [data-glass-surface="toast"] {
-    --workspace-filter: blur(var(--lg-blur)) saturate(var(--lg-saturate));
-  }
-}
 @media (prefers-reduced-transparency: reduce), (prefers-contrast: more), (forced-colors: active) {
   :root :is(.glass, dialog) {
     --lg-filter: none;
@@ -106,4 +1087,17 @@ body:is([data-glass-dialog], [data-candidate-lifted]) .titlebar .glass { --lg-fi
 }
 @media (forced-colors: active) {
   :root :is(.glass, dialog) { --lg-rim: CanvasText; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .titlebar .glass,
+  .lg-search-clear,
+  .draft-card,
+  .tabs button,
+  .material-entry-actions button {
+    transition: none;
+  }
+  :is(#draft-context-menu, #material-context-menu, #video-track-menu, #timeline-more-menu, #player-more-menu):popover-open button,
+  #workspace-toast:not([hidden]) {
+    animation: none;
+  }
 }

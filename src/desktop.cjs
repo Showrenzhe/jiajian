@@ -58,7 +58,7 @@ const uiFiles = new Set(['/export-formats.js', '/export-settings.js', '/index.ht
   '/track-workspace.css', '/edit-history.js', '/track-tools.js', '/track-controls.js', '/track-tools.css', '/cloud-tts-dialog.js', '/cloud-tts-dialog.css',
   '/cloud-tts-settings.js', '/cut-shortcuts.js', '/messages-zh-cn.js', '/commands.js', '/command-palette.js', '/command-palette.css',
   '/editing-help.js', '/editing-help.css', '/cloud-tts-settings.css', '/split-view.js', '/panel-layout.js', '/material-folders.js', '/draft-workspace.js', '/player-tools.js', '/assets/jiajian-logo.png', '/assets/project-cover.jpg',
-  '/glass-material.css', '/liquid-glass.css', '/glass-effect.js', '/inspector-controls.css', '/editor-surfaces.css', '/player-controls.css', '/appearance.js', '/appearance.css', '/software-updates.js',
+  '/liquid-glass.css', '/liquid-glass-controls.js', '/glass-effect.js', '/inspector-controls.css', '/editor-surfaces.css', '/player-controls.css', '/appearance.js', '/appearance.css', '/software-updates.js',
   '/color-wheel.js', '/color-wheel.css', '/menu-motion.js', '/menu-motion.css',
   '/workspace-controls.css', '/home-workspace.css', '/workspace-toast.js']);
 const maxCatalog = (maxShots + 1) * (maxCandidates + maxWholeTracks);
