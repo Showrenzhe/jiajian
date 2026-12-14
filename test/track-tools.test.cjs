@@ -59,6 +59,49 @@ test('millisecond placements share the exported cut frame without shifting sourc
   assert.equal(occupied(),false,'a one-frame gap remains empty');
 });
 
+test('disabling the upper row plays successive placements from the same shot in timeline order',()=>{
+  const {makePlan}=require('../src/ui/draft-transport.js');
+  const {waveformSource}=require('../src/ui/waveform.js');
+  const clip=(id,lane,at,span,source,rate)=>({
+    asset:{id,url:id,kind:'video',duration:8}, videoLane:lane, videoStart:at,
+    videoDuration:span,videoFit:'hold',start:source,end:source+rate*span,speed:rate
+  });
+  const upper=clip('upper',0,9.347,1.116,0,1);
+  const moved=clip('next',1,10.464,.966,.37,1.48);
+  const current=clip('current',1,9.347,1.116,.73,1.67);
+  const state={shots:[[upper,moved,current]],whole:[],music:[],keepAudio:true,muted:new Set(),
+    trackControls:{vis0:{disabled:true}},pack:{global:[],composites:[],wholeNarration:[]}};
+  const layout={starts:[9.347],widths:[1.116],total:12};
+  const plan=focus=>makePlan(state,layout,()=>null,waveformSource,focus).filter(entry=>entry.visual && entry.rate>0);
+  const ids=focus=>plan(focus).map(entry=>entry.asset.id);
+  assert.deepEqual(ids(upper),['current','next']);
+  assert.deepEqual(ids(current),['current','next']);
+  const [first,second]=plan();
+  assert.ok(first.start<=9+43/60 && first.end>9+43/60);
+  assert.deepEqual([first.source,first.rate,second.start,second.source,second.rate],[.73,1.67,10.464,.37,1.48]);
+  assert.ok(first.end<second.start,'keep the original placement boundaries');
+  const {soloLaneSequence}=require('../src/ui/track-tools.js');
+  assert.deepEqual(soloLaneSequence(state.shots[0],current,state.trackControls,1.116),[],'exports retain their montage choice');
+  assert.deepEqual(soloLaneSequence(state.shots[0],current,{vis1:{solo:true}},1.116),[current,moved]);
+  delete moved.videoFit;
+  delete current.videoFit;
+  assert.deepEqual(ids(upper),['current','next'],'older positioned clips use the same physical row');
+  moved.videoStart=10; // Overlapping candidates retain the explicit choice.
+  assert.deepEqual(ids(moved),['next']);
+  assert.deepEqual(ids(current),['current']);
+  const right=clip('right',1,11.4,.5,0,1);
+  state.shots[0].push(right);
+  assert.deepEqual(ids(moved),['next','right']);
+  assert.deepEqual(ids(current),['current','right']);
+  assert.deepEqual(ids(right),['next','right'],'candidate order breaks ties elsewhere on this row');
+  state.shots[0].pop();
+  moved.videoStart=10.464;
+  current.enabled=false;
+  assert.deepEqual(ids(upper),['next']);
+  state.trackControls={};
+  assert.deepEqual(ids(upper),['upper']);
+});
+
 test('legacy video gaps and filled neighbours retain their stored windows and shot clock',()=>{
   const {reservedVideoCells,videoLaneCells}=require('../src/ui/track-tools.js');
   const {timing,makePlan}=require('../src/ui/draft-transport.js');

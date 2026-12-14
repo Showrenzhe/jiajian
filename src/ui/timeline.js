@@ -305,7 +305,7 @@ window.mountEditTimeline = function (host, ctx) {
   }, {root: host, rootMargin: '80px'});
   const clipSpan = window.candidatePlaybackSeconds;
   function holdsPicture(clip,index) {
-    return clip.videoFit==='hold' || window.soloLaneSequence(lastState.shots[index],clip,lastState.trackControls,widths[index]).length>0;
+    return clip.videoFit==='hold' || window.placedLaneSequence(lastState.shots[index],clip,widths[index]).length>0;
   }
   function pictureClockSpan(clip,index) {
     if(holdsPicture(clip,index)) return candidateSourceSeconds(clip);
@@ -1805,8 +1805,8 @@ window.mountEditTimeline = function (host, ctx) {
       if(!bounds || playTime<bounds.start || playTime>bounds.end) continue;
       const first=window.draftTimeline.chosen(shot,focusClip,lastState);
       if(!first) continue;
-      const solo=window.soloLaneSequence(shot,first,lastState.trackControls,widths[i]);
-      const sequence=solo.length ? solo : window.joinedVideoSequence(shot,first);
+      const placedSequence=window.placedLaneSequence(shot,first,widths[i]);
+      const sequence=placedSequence.length ? placedSequence : window.joinedVideoSequence(shot,first);
       const lanes=window.candidateVideoLanes(shot);
       for(const candidate of sequence.length ? sequence : [first]) {
         const placed=candidate.videoStart ?? shotTimes[i],cut=cutWindows?.get(candidate);

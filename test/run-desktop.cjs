@@ -15,6 +15,7 @@ const smoke = [
   'cut-shortcuts-desktop.cjs',
   'command-palette-desktop.cjs',
   'timeline-edit-controls-desktop.cjs',
+  'visible-video-lane-desktop.cjs',
   'narration-trim-desktop.cjs',
   'music-mix-desktop.cjs',
   'seed-batch-desktop.cjs',
