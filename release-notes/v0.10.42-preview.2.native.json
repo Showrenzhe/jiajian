@@ -1,0 +1,25 @@
+{
+  "tag": "v0.10.42-preview.2",
+  "assets": {
+    "Jiajian-Setup-0.10.42-preview.2-x64.exe": {
+      "size": 446013384,
+      "sha256": "8f2ca61de50f5d892f06a74852cd7e38b9f1c083772a540e1964d18a9ad18b30"
+    },
+    "Jiajian-Setup-0.10.42-preview.2-x64.exe.blockmap": {
+      "size": 465901,
+      "sha256": "db4b0c9f0ca23a847d894833370e4af0f6ce7c37609c6efc39ef8cbd91274327"
+    },
+    "preview.yml": {
+      "size": 2726,
+      "sha256": "496d9a0ddbe6d6b4195f6eed47be6af209fa7d8c76f2975c6c26bf0b4b49261b"
+    },
+    "Jiajian-Source-0.10.42-preview.2.zip": {
+      "size": 198503341,
+      "sha256": "4ad914718240c1958c3beb42e8cb28fec683d6f84f14ded92a67103256ba4b7c"
+    },
+    "SHA256SUMS.txt": {
+      "size": 402,
+      "sha256": "878f766ffb61866e1b1a54fdd5f6b313369121ddbe8d6a492a8b26d656a190da"
+    }
+  }
+}
