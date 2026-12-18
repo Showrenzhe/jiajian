@@ -632,16 +632,36 @@ function effectRandom(random) {
 
 // Placements are saved on the editor's untrimmed narration ruler. A generated
 // take can shorten its seams or reorder its shots while leaving free clips fixed.
-function editorSpeechWindows(shots, segmented, fps) {
+function editorSpeechWindows(shots, segmented, fps, {
+  smartTrim = false, alignment = 'fill', trimSettings = undefined, captions = undefined, segmentNarrationIds = undefined, measuredPauses = undefined,
+} = {}) {
   const firstRows = segmented.groups.map(() => 0);
+  const voices = shots.map((_, index) => segmented.pick(firstRows, index));
   let originalStart = 0;
+  let rawStart = 0;
   return shots.map(([picture], index) => {
-    const voice = segmented.pick(firstRows, index);
-    const originalSpan = voice ? (voice.offset ?? 0) + voiceLength({
+    const voice = voices[index];
+    const rawSpan = voice ? (voice.offset ?? 0) + voiceLength({
       narration: voice.asset, narrationRanges: voice.ranges, narrationSpeed: voice.speed,
     }) : Math.max(1 / fps, picture.shotDuration ?? picture.duration);
-    const window = { originalStart, originalSpan };
+    let originalSpan = rawSpan;
+    if (voice && smartTrim && alignment !== 'reference') {
+      const id = segmentNarrationIds?.[index]?.[voice.rowIndex];
+      const map = narrationTrim.buildMap({
+        asset: voice.asset,
+        ranges: voice.ranges,
+        speed: voice.speed,
+        caption: id ? captionFor(captions, id) : undefined,
+        pauses: measuredPauses?.get(voice.asset),
+        settings: trimSettings,
+        trimHead: Boolean(voices[index - 1]),
+        trimTail: Boolean(voices[index + 1]),
+      });
+      originalSpan = (voice.offset ?? 0) + map.duration;
+    }
+    const window = { originalStart, originalSpan, rawStart, rawSpan };
     originalStart += originalSpan;
+    rawStart += rawSpan;
     return window;
   });
 }
@@ -663,24 +683,34 @@ function nearestPictureFrame(seconds, fps) {
 }
 
 function alignSpeechPlacement(source, clock, fps, sequence = undefined) {
-  if (!clock || source.videoStart === undefined || source.videoFollowsShot === false) return source;
-  const offset = source.videoStart - clock.originalStart;
-  const window = source.videoWindow ?? source.videoDuration;
+  if (!clock || source.videoStart === undefined) return source;
+  const rawStart = clock.rawStart ?? clock.originalStart;
+  const rawSpan = clock.rawSpan ?? clock.originalSpan;
   const sameFrame = (a,b) => nearestPictureFrame(a, fps) === nearestPictureFrame(b, fps);
-  if (sequence && sequence.length > 1 && clock.originalSpan > 0 && clock.span > 0
-      && sequence.every(item => item.videoStart !== undefined && item.videoFollowsShot !== false)) {
+  const edgeTolerance = Math.max(1 / fps, 0.02);
+  const nearEdge = (a,b) => sameFrame(a, b) || Math.abs(a - b) <= edgeTolerance;
+  if (sequence && sequence.length > 1 && clock.span > 0
+      && sequence.every(item => item.videoStart !== undefined)) {
     const firstStart = sequence[0].videoStart;
     const last = sequence.at(-1);
     const lastWindow = last.videoWindow ?? last.videoDuration;
-    if (lastWindow !== undefined && sameFrame(firstStart, clock.originalStart)
-        && sameFrame(last.videoStart + lastWindow, clock.originalStart + clock.originalSpan)) {
+    const groupEnd = lastWindow !== undefined ? last.videoStart + lastWindow : undefined;
+    const groupSpan = groupEnd !== undefined ? groupEnd - firstStart : 0;
+    const startsAtShot = nearEdge(firstStart, clock.originalStart) || nearEdge(firstStart, rawStart);
+    const endsAtShot = groupEnd !== undefined
+      && (nearEdge(groupEnd, clock.originalStart + clock.originalSpan) || nearEdge(groupEnd, rawStart + rawSpan));
+    const fillsShotGroup = groupSpan > 0 && startsAtShot && endsAtShot;
+    // Also recover earlier v0.10.42 drafts where auto-fitted multi-clip shot boxes saved videoFollowsShot:false.
+    const followsGroup = sequence.every(item => item.videoFollowsShot !== false)
+      || (fillsShotGroup && sequence.every(item => item.autoFitSpeed && item.videoFit === 'hold'));
+    if (followsGroup && fillsShotGroup) {
       const idx = sequence.indexOf(source);
       if (idx >= 0) {
-        const ratio = clock.span / clock.originalSpan;
+        const ratio = clock.span / groupSpan;
         const relStart = (source.videoStart - firstStart) * ratio;
         const nextRelStart = idx === sequence.length - 1 ? clock.span : (sequence[idx + 1].videoStart - firstStart) * ratio;
         const memberSpan = Math.max(1 / fps, nextRelStart - relStart);
-        const result = { ...source, videoStart: Math.max(0, clock.start + relStart) };
+        const result = { ...source, videoStart: Math.max(0, clock.start + relStart), videoFollowsShot: true };
         if (source.videoWindow !== undefined) result.videoWindow = memberSpan;
         else result.videoDuration = memberSpan;
         if (source.autoFitSpeed && source.asset.kind === 'video' && !fixedSpeedPolicy(source)) {
@@ -691,11 +721,22 @@ function alignSpeechPlacement(source, clock, fps, sequence = undefined) {
       }
     }
   }
-  const fillsShot = window !== undefined && sameFrame(source.videoStart, clock.originalStart)
-    && sameFrame(source.videoStart + window, clock.originalStart + clock.originalSpan);
+  if (source.videoFollowsShot === false) return source;
+  const window = source.videoWindow ?? source.videoDuration;
+  const startsAtShot = nearEdge(source.videoStart, clock.originalStart) || nearEdge(source.videoStart, rawStart);
+  const endsAtShot = window !== undefined
+    && (nearEdge(source.videoStart + window, clock.originalStart + clock.originalSpan) || nearEdge(source.videoStart + window, rawStart + rawSpan));
+  const fillsShot = startsAtShot && endsAtShot;
+  const inTrimmed = source.videoStart >= clock.originalStart - 1e-7 && source.videoStart < clock.originalStart + clock.originalSpan - 1e-7;
+  const inRaw = source.videoStart >= rawStart - 1e-7 && source.videoStart < rawStart + rawSpan - 1e-7;
+  const refStart = inTrimmed && inRaw
+    ? (Math.abs(source.videoStart - clock.originalStart) <= Math.abs(source.videoStart - rawStart) ? clock.originalStart : rawStart)
+    : (inTrimmed ? clock.originalStart : inRaw ? rawStart : clock.originalStart);
+  const refSpan = refStart === rawStart ? rawSpan : clock.originalSpan;
+  const offset = source.videoStart - refStart;
   // Older drafts may omit the binding flag. The entire fitted shot window is
   // identifiable by both endpoints; older automatic fits also follow within it.
-  const follows = source.videoFollowsShot ?? (source.autoFitSpeed && offset >= -1e-7 && offset < clock.originalSpan - 1e-7);
+  const follows = source.videoFollowsShot ?? (source.autoFitSpeed && offset >= -1e-7 && offset < refSpan - 1e-7);
   if (!follows && !(source.videoFit === 'hold' && fillsShot)) return source;
   const result = { ...source, videoStart: Math.max(0, clock.start + (fillsShot ? 0 : offset)) };
   if (fillsShot && clock.span > 0) {
@@ -933,7 +974,9 @@ function planMontage(config, catalog, random = undefined, batchLimit = maxMontag
   const narrationVolume = config.narrationVolume === undefined ? 1 : requireNumber(config.narrationVolume, 0, 100, '口播音量') / 100;
   const priority = config.priority === undefined ? 'picture' : config.priority;
   if (!['picture', 'voice'].includes(priority)) throw new Error('请选择有效的混剪合成模式。');
-  const editorWindows = segmented && priority === 'voice' ? editorSpeechWindows(shots, segmented, config.fps) : null;
+  const editorWindows = segmented && priority === 'voice' ? editorSpeechWindows(shots, segmented, config.fps, {
+    smartTrim, alignment, trimSettings, captions, segmentNarrationIds: config.segmentNarrationIds, measuredPauses,
+  }) : null;
 
   const effectUseCounts = new Map();
   const gains = new Map(normalizeVolumeOverrides(config.volumeOverrides??[],(id)=>{requireAsset(catalog,id,'audio');return id;},shots.length)
@@ -1077,7 +1120,8 @@ function planMontage(config, catalog, random = undefined, batchLimit = maxMontag
         const timed=owner.speedOverflow ? {...source,speed:owner.speed,speedOverflow:owner.speedOverflow,duration:source.sourceDuration/owner.speed} : source;
         const {visuals}=fixedSpeedPolicy(timed) ? fixedSpeedVisuals(timed,visualPool(pool,source),videoDuration,outputFrames,config.fps)
           : fitVisuals(source,pieces(source),1,outputFrames,config.fps);
-        return {...owner,...(source.videoStart !== undefined && {videoStart:source.videoStart}),videoFit:'hold',videoDuration,visuals};
+        return {...owner,...(source.videoStart !== undefined && {videoStart:source.videoStart}),
+          ...(source.videoFollowsShot !== undefined && {videoFollowsShot:source.videoFollowsShot}),videoFit:'hold',videoDuration,visuals};
       }
       for(const other of sequence) {
         if(other!==full) extraPictures.push(fitPicture(other,{...other,shotIndex:clip.shotIndex,outputFrames:0,outputDuration:0,timelineDuration:0}));
