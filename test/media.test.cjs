@@ -378,6 +378,62 @@ test('filled video insertions reopen and play in lane order in an ordinary monta
   }
 });
 
+test('smart-trimmed segmented narration keeps shot-bound singles and joined multi-clip boxes aligned without black gaps',async t=>{
+  const {catalog,output}=await fixtureDirectory(t);
+  const {smartDefaults}=require('../src/ui/narration-trim.js');
+  const paddedVoice = path.join(output, '带尾静音口播.wav');
+  await ffmpeg([
+    '-f','lavfi','-i','sine=frequency=660:sample_rate=48000:duration=0.6',
+    '-f','lavfi','-i','anullsrc=r=48000:cl=mono:d=0.4',
+    '-filter_complex','[0:a][1:a]concat=n=2:v=0:a=1[a]',
+    '-map','[a]',paddedVoice,
+  ]);
+  const voiceAsset = await inspectAsset(paddedVoice,'audio');
+  const localCatalog = new Map(catalog).set('paddedVoice', voiceAsset);
+  // Shot 0 trimmed by smartTrim from 1.0s to 0.72s (0.6s speech + 0.12s padding);
+  // Shot 1 is a joined two-clip box starting at 0.72s (0.72..1.44s);
+  // Shot 2 is a trailing shot starting at 1.44s (1.44..2.44s).
+  const trimmedSpan = 0.72;
+  const bound = (id, videoStart, videoDuration, extra={}) => ({
+    id, start: 0, end: 1, videoStart, videoDuration, videoFit: 'hold',
+    videoFollowsShot: true, autoFitSpeed: true, speedMode: 'auto', ...extra,
+  });
+  const config = {
+    ...montage, ratio: '16:9', fps: 30, priority: 'voice', narrationMode: 'segmented',
+    voiceAlignment: 'fill', narrationTrim: smartDefaults, musicIds: [], count: 1,
+    segmentNarrationIds: [['paddedVoice'], ['paddedVoice'], ['paddedVoice']],
+    shots: [
+      [bound('red', 0, trimmedSpan)],
+      [
+        bound('green', trimmedSpan, trimmedSpan / 2, { videoLane: 0, videoGroup: 'box', videoFollowsShot: false }),
+        bound('blue', trimmedSpan * 1.5, trimmedSpan / 2, { videoLane: 0, videoGroup: 'box', videoFollowsShot: false }),
+      ],
+      [bound('red', trimmedSpan * 2, 1.0)],
+    ],
+  };
+  const [plan] = await prepareMontagePlans(config, localCatalog);
+  const batch = await exportBatch([plan], output);
+  assert.deepEqual(batch.failures, []);
+  const expectedStart1 = plan.clips[0].outputDuration;
+  const expectedStart2 = expectedStart1 + plan.clips[1].outputDuration;
+  assert.ok(Math.abs(plan.clips[1].videoStart - expectedStart1) < 1e-6, 'multi-clip box aligns flush with trimmed shot 0');
+  assert.ok(Math.abs(plan.clips[2].videoStart - expectedStart2) < 1e-6, 'trailing shot aligns flush with shot 1 without drift');
+  assert.ok(Math.abs((plan.clips[2].videoStart + plan.clips[2].videoDuration) - plan.duration) <= 1 / 30 + 1e-6, 'no black tail at end');
+  // Verify actual rendered frames across every transition and right before the final frame are non-black.
+  for (const [time, channel] of [
+    [expectedStart1 - 0.04, 'red'],
+    [expectedStart1 + 0.04, 'green'],
+    [expectedStart1 + plan.clips[1].outputDuration / 2 + 0.05, 'blue'],
+    [expectedStart2 + 0.04, 'red'],
+    [plan.duration - 0.05, 'red'],
+  ]) {
+    const pixel = await frameColor(batch.results[0].path, time);
+    const others = Object.entries(pixel).filter(([key]) => key !== channel).map(([, value]) => value);
+    assert.ok(pixel[channel] > 100 && pixel[channel] > Math.max(...others) * 2,
+      `frame at ${time.toFixed(3)}s should show ${channel}, got ${JSON.stringify(pixel)}`);
+  }
+});
+
 async function toneAt(media, position) {
   const pcm = await ffmpeg(['-ss', position, '-i', media, '-t', '0.1', '-vn', '-ac', '1', '-ar', '8000', '-f', 's16le', 'pipe:1']);
   assert.ok(pcm.length >= 1000);

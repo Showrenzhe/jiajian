@@ -2290,8 +2290,9 @@ async function planJoinedBox(shot, clips, targetLane, videoSlot, {explicit=false
   const fps=Number($('#fps').value) || 30;
   const windows=window.proportionalBoxWindows(combined,boxStart,boxSpan,fps);
   const shotStart=layout?.starts?.[shotIndex], shotWidth=layout?.widths?.[shotIndex];
-  const followsShot=existing.every(m=>m.videoFollowsShot!==false) && Number.isFinite(shotStart) && Number.isFinite(shotWidth)
-    && Math.abs(boxStart-shotStart)<1e-5 && Math.abs(boxStart+boxSpan-(shotStart+shotWidth))<1e-5;
+  const followsShot=existing.every(m=>m.videoFollowsShot===true || m.videoStart===undefined)
+    || (existing.every(m=>m.videoFollowsShot!==false) && Number.isFinite(shotStart) && Number.isFinite(shotWidth)
+      && boxStart>=shotStart-0.05 && boxStart<shotStart+shotWidth-1e-7);
   const pool=[...shot.filter(c=>!clips.includes(c)),...clips];
   const sharedChoices={};
   const planned=[];
