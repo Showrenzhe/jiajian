@@ -2258,7 +2258,7 @@ function shotVideoSlot(shot) {
 }
 
 async function fitDroppedClips(clips,shot,slot) {
-  if (!slot) return true;
+  if (!slot || slot.joinClip) return true;
   const group=[...(shot ?? []),...clips];
   for (const clip of clips) {
     if(clip.asset.kind!=='video') continue;
@@ -2268,6 +2268,97 @@ async function fitDroppedClips(clips,shot,slot) {
     window.applyVideoSpeedDecision(clip,decision);
   }
   return true;
+}
+
+async function planJoinedBox(shot, clips, targetLane, videoSlot, {explicit=false, unlockClip=undefined}={}) {
+  const anchor=videoSlot?.joinClip;
+  if(!shot || !anchor || !shot.includes(anchor)) throw Error('分镜片段位置已变化，请重新操作。');
+  const lanes=window.candidateVideoLanes(shot);
+  const lane=targetLane ?? lanes[shot.indexOf(anchor)];
+  if(laneControls['vis'+lane]?.locked) throw Error('视频轨道已锁定，请先解锁。');
+  const existing=window.laneBoxMembers(shot,anchor,lane);
+  const shotIndex=shots.indexOf(shot);
+  const layout=videoSlot.starts && videoSlot.widths ? videoSlot : shotVideoSlot(shot);
+  const firstStart=videoSlot.boxStart ?? existing[0].videoStart ?? layout?.starts?.[shotIndex] ?? 0;
+  const last=existing.at(-1);
+  const fallbackSpan=layout?.widths?.[shotIndex] ?? window.candidatePlaybackSeconds(last) ?? 3;
+  const lastEnd=(last.videoStart ?? firstStart)+window.pictureSpan(last,fallbackSpan);
+  const boxStart=firstStart, boxSpan=videoSlot.boxSpan ?? (lastEnd-firstStart);
+  const pivot=Math.max(0,existing.indexOf(anchor));
+  const insertAt=videoSlot.joinSide==='before' ? pivot : pivot+1;
+  const combined=clips.length ? [...existing.slice(0,insertAt),...clips,...existing.slice(insertAt)] : [...existing];
+  const fps=Number($('#fps').value) || 30;
+  const windows=window.proportionalBoxWindows(combined,boxStart,boxSpan,fps);
+  const shotStart=layout?.starts?.[shotIndex], shotWidth=layout?.widths?.[shotIndex];
+  const followsShot=existing.every(m=>m.videoFollowsShot!==false) && Number.isFinite(shotStart) && Number.isFinite(shotWidth)
+    && Math.abs(boxStart-shotStart)<1e-5 && Math.abs(boxStart+boxSpan-(shotStart+shotWidth))<1e-5;
+  const pool=[...shot.filter(c=>!clips.includes(c)),...clips];
+  const sharedChoices={};
+  const planned=[];
+  for(const {clip,start,span} of windows) {
+    const unlocked=clip===unlockClip;
+    if(clip.asset.kind!=='video' || (!unlocked && (clip.speedMode==='manual' || (clip.speedMode==='legacy' && !explicit)))) {
+      planned.push({clip,start,span,decision:null,unlocked});
+      continue;
+    }
+    const target=unlocked || explicit ? {...clip,speedMode:'auto'} : clip;
+    const options={...window.videoSpeedControls.range,explicit:explicit || unlocked,hasGroup:groupAvailable(clip,pool)};
+    const probe=window.videoSpeedDecision(target,span,options);
+    const reuseChoice=probe.direction ? (sharedChoices[probe.direction] ?? (!explicit && !unlocked ? clip.speedOverflow : undefined)) : undefined;
+    let decision=window.videoSpeedDecision(target,span,{...options,choice:reuseChoice});
+    if(decision.status==='choice') {
+      const choice=await window.videoSpeedControls.choose(clip.asset.name,decision);
+      if(!choice) return null;
+      if(probe.direction) sharedChoices[probe.direction]=choice;
+      decision=window.videoSpeedDecision(target,span,{...options,choice});
+    }
+    planned.push({clip,start,span,decision,unlocked});
+  }
+  return {shot,lane,existing,clips,combined,planned,followsShot,widths:layout?.widths};
+}
+
+function commitJoinedBox(plan) {
+  const {shot,lane,existing,combined,planned,followsShot,widths}=plan;
+  const prefOwner=window.candidatePreferenceOwner(shot,existing[0]);
+  const groupPref=prefOwner?.batchPreference;
+  window.pinCandidateLanes(shot);
+  const groupId=existing.find(m=>m.videoGroup)?.videoGroup ?? crypto.randomUUID();
+  let changed=false;
+  for(const {clip,start,span,decision,unlocked} of planned) {
+    if(unlocked) clip.speedMode='auto';
+    const nextGroup=combined.length>1 ? groupId : undefined;
+    if(clip.videoLane!==lane || clip.videoGroup!==nextGroup || clip.videoStart!==start || clip.videoDuration!==span
+       || clip.videoFit!=='hold' || clip.videoWindow!==undefined || clip.videoFollowsShot!==followsShot || clip.matchedDuration!==undefined) {
+      changed=true;
+    }
+    clip.videoLane=lane;
+    if(nextGroup) clip.videoGroup=nextGroup;
+    else delete clip.videoGroup;
+    clip.videoStart=start;
+    clip.videoDuration=span;
+    clip.videoFit='hold';
+    delete clip.videoWindow;
+    clip.videoFollowsShot=followsShot;
+    delete clip.matchedDuration;
+    if(decision) {
+      clip.autoFitSpeed=true;
+      if(window.applyVideoSpeedDecision(clip,decision)) changed=true;
+    }
+    delete clip.batchPreference;
+  }
+  if(groupPref && groupPref!=='normal') combined[0].batchPreference=groupPref;
+  const positions=existing.map(m=>shot.indexOf(m)).filter(idx=>idx>=0);
+  const firstPos=positions.length ? Math.min(...positions) : shot.length;
+  const memberSet=new Set(combined);
+  const without=shot.filter(c=>!memberSet.has(c));
+  const insertPos=Math.min(firstPos,without.length);
+  without.splice(insertPos,0,...combined);
+  shot.splice(0,shot.length,...without);
+  if (shot.every((item, index) => item.videoLane === index)) {
+    for (const item of shot) delete item.videoLane;
+  }
+  if(widths && shots.includes(shot)) preserveShotWidths(widths,combined[0]);
+  return changed;
 }
 
 function fillVideoGap(anchor,gap,clip) {
@@ -2302,9 +2393,51 @@ function appendVideoClips(shot, clips, targetLane, videoSlot, shotIndex=shots.in
 
 function removeTrackCandidate(shot,clip) {
   if(videoLocked(shot,clip)) return;
+  const lanes=window.candidateVideoLanes(shot);
+  const lane=lanes[shot.indexOf(clip)];
+  const members=clip.videoGroup ? window.laneBoxMembers(shot,clip,lane) : [];
+  const remaining=members.filter(m=>m!==clip);
+  let boxStart=0, boxSpan=0, groupPref;
+  if(members.length>1 && remaining.length>=1) {
+    const prefOwner=window.candidatePreferenceOwner(shot,clip);
+    groupPref=prefOwner?.batchPreference;
+    const shotIndex=shots.indexOf(shot);
+    const layout=shotIndex>=0 ? shotVideoSlot(shot) : undefined;
+    const firstStart=members[0].videoStart ?? layout?.starts?.[shotIndex] ?? 0;
+    const last=members.at(-1);
+    const fallbackSpan=layout?.widths?.[shotIndex] ?? window.candidatePlaybackSeconds(last) ?? 0;
+    boxStart=firstStart;
+    boxSpan=(last.videoStart ?? firstStart)+window.pictureSpan(last,fallbackSpan)-firstStart;
+  }
   // Removing a lower candidate leaves the remaining tracks in their physical lanes.
   window.pinCandidateLanes(shot);
   subprojects.removeCandidate(shot,clip);
+  if(members.length>1 && remaining.length>=1) {
+    for(const item of remaining) delete item.batchPreference;
+    if(groupPref && groupPref!=='normal') remaining[0].batchPreference=groupPref;
+    if(remaining.length===1) delete remaining[0].videoGroup;
+    if(boxSpan>0 && remaining.every(m=>m.videoFollowsShot===true)) {
+      try {
+        const fps=Number($('#fps').value) || 30;
+        const windows=window.proportionalBoxWindows(remaining,boxStart,boxSpan,fps);
+        const range=window.videoSpeedControls.range;
+        for(const {clip:member,start,span} of windows) {
+          member.videoStart=start;
+          member.videoDuration=span;
+          member.videoFit='hold';
+          delete member.videoWindow;
+          if(member.asset.kind==='video' && member.speedMode!=='manual' && member.speedMode!=='legacy') {
+            const options={...range,hasGroup:groupAvailable(member,shot)};
+            const probe=window.videoSpeedDecision(member,span,options);
+            const fallbackChoice=member.speedOverflow ?? (probe.direction==='high' ? 'continue' : probe.direction==='low' ? 'hold' : undefined);
+            const decision=window.videoSpeedDecision(member,span,{...options,choice:fallbackChoice});
+            member.autoFitSpeed=true;
+            window.applyVideoSpeedDecision(member,decision);
+          }
+        }
+      } catch { /* retain stored member windows if shot is narrower than remaining frames */ }
+    }
+  }
 }
 
 function availableVideoSlots(shot,count,targetLane,videoSlot) {
@@ -2353,21 +2486,29 @@ async function addLibraryMaterials(items, shot, targetIndex, targetLane, videoSl
       return candidate(result.value);
     });
     // The storyboard strip and card view identify a shot but have no timeline cell.
-    const shotSlot=droppedOnShot && shot && !videoSlot ? shotVideoSlot(shot) : undefined;
-    if(!await fitDroppedClips(clips,shot,videoSlot ?? shotSlot)) return;
     const remaining = maxCandidates - (shot?.length ?? 0);
     if (clips.length > remaining) throw new Error(`该分镜还可添加 ${remaining} 条候选，请减少所选素材。`);
-    for (const { asset } of clips) editAssets.set(asset.id, asset);
-    if (shot) {
+    if (shot && videoSlot?.joinClip) {
+      const joinPlan = await planJoinedBox(shot, clips, targetLane, videoSlot);
+      if (!joinPlan) return;
+      for (const { asset } of clips) editAssets.set(asset.id, asset);
       trackExpansion.get(shot)?.delete('body');
-      appendVideoClips(shot, clips, targetLane, videoSlot);
-      if(shotSlot) preserveShotWidths(shotSlot.widths,clips.find(clip=>clip.autoFitSpeed));
+      commitJoinedBox(joinPlan);
     } else {
-      const newShot = [];
-      appendVideoClips(newShot, clips, targetLane, videoSlot,targetIndex ?? shots.length);
-      while(Number.isInteger(targetIndex) && shots.length<targetIndex && shots.length<maxShots-1) shots.push([]);
-      shots.push(newShot);
-      if(videoSlot) preserveShotWidths(videoSlot.widths,clips[0]);
+      const shotSlot=droppedOnShot && shot && !videoSlot ? shotVideoSlot(shot) : undefined;
+      if(!await fitDroppedClips(clips,shot,videoSlot ?? shotSlot)) return;
+      for (const { asset } of clips) editAssets.set(asset.id, asset);
+      if (shot) {
+        trackExpansion.get(shot)?.delete('body');
+        appendVideoClips(shot, clips, targetLane, videoSlot);
+        if(shotSlot) preserveShotWidths(shotSlot.widths,clips.find(clip=>clip.autoFitSpeed));
+      } else {
+        const newShot = [];
+        appendVideoClips(newShot, clips, targetLane, videoSlot,targetIndex ?? shots.length);
+        while(Number.isInteger(targetIndex) && shots.length<targetIndex && shots.length<maxShots-1) shots.push([]);
+        shots.push(newShot);
+        if(videoSlot) preserveShotWidths(videoSlot.widths,clips[0]);
+      }
     }
     for (const { id } of items) selectedMaterials.delete(id);
     activateTimelineTab($('#timeline-tracks-tab'));
@@ -2390,7 +2531,20 @@ function chooseMaterialTarget(items) {
     `${shotLabel(index)} · ${shot.length} 条候选`, String(index),
   ))];
   options[0].disabled = shots.length >= maxShots;
-  shots.forEach((shot, index) => { options[index + 1].disabled = shot.length >= maxCandidates; });
+  shots.forEach((shot, index) => { options[index + 1].disabled = shot.length + items.length > maxCandidates; });
+  shots.forEach((shot, index) => {
+    if (!shot.length) return;
+    const lanes = window.candidateVideoLanes(shot);
+    const leaders = window.videoGroupLeaders(shot, lanes);
+    for (const leader of leaders) {
+      const lane = lanes[shot.indexOf(leader)];
+      if (laneControls['vis' + lane]?.locked) continue;
+      const members = window.laneBoxMembers(shot, leader, lane);
+      const opt = new Option(`${shotLabel(index)} · 视频 ${lane + 1}（同框后接，当前 ${members.length} 段）`, `join:${index}:${shot.indexOf(members.at(-1))}:after`);
+      opt.disabled = shot.length + items.length > maxCandidates;
+      options.push(opt);
+    }
+  });
   const firstAvailable = options.findIndex((option) => !option.disabled);
   if (firstAvailable < 0) return;
   target.replaceChildren(...options);
@@ -2401,9 +2555,10 @@ function chooseMaterialTarget(items) {
   target.focus();
 }
 
-function highlightMaterialDrop(target, interval) {
+function highlightMaterialDrop(target, interval, joinSide) {
   if (materialDropTarget && target !== materialDropTarget) {
     delete materialDropTarget.dataset.materialDrop;
+    delete materialDropTarget.dataset.joinSide;
     materialDropTarget.removeAttribute('data-material-interval');
     materialDropTarget.style.removeProperty('--drop-left');
     materialDropTarget.style.removeProperty('--drop-width');
@@ -2411,6 +2566,8 @@ function highlightMaterialDrop(target, interval) {
   materialDropTarget = target;
   if (!target) return;
   target.dataset.materialDrop = 'active';
+  if (joinSide) target.dataset.joinSide = joinSide;
+  else delete target.dataset.joinSide;
   target.toggleAttribute('data-material-interval',Boolean(interval));
   if(interval) {
     target.style.setProperty('--drop-left',interval.left+'px');
@@ -2441,10 +2598,10 @@ function materialDropAt(event) {
   if (!(types.includes('Files') || library)) return;
   if (target.closest('.narration-lane')) return;
   if (target.closest('.sequence-video, .candidate-new-lane')) {
-    const place=timeline.materialVideoDrop({target,clientX:event.clientX},library);
+    const place=timeline.materialVideoDrop({target,clientX:event.clientX,altKey:event.altKey},library);
     const count=library ? materialDrag.items.length : 1;
     if(!place || (place.shot ? place.shot.length+count>maxCandidates : shots.length>=maxShots)) return;
-    if(count>1 && place.videoSlot) {
+    if(count>1 && place.videoSlot && !place.videoSlot.joinClip) {
       try { availableVideoSlots(place.shot ?? [],count,place.targetLane,place.videoSlot); }
       catch { return; }
     }
@@ -2542,6 +2699,20 @@ $('#track-speed-auto').addEventListener('click',async()=>{
   if(operation || !owner || videoLocked(owner,clip) || clip.asset.kind!=='video') return;
   const voice=segmentVoiceMatchTarget(timelineState(),shots.indexOf(owner));
   const slot=shotVideoSlot(owner);
+  const lanes=window.candidateVideoLanes(owner), lane=lanes[owner.indexOf(clip)];
+  const members=clip.videoGroup ? window.laneBoxMembers(owner,clip,lane) : [];
+  if(members.length>1) {
+    try {
+      const boxStart=voice ? slot.start : undefined;
+      const boxSpan=voice?.seconds;
+      const joinPlan=await planJoinedBox(owner,[],lane,{...slot,joinClip:clip,...(boxStart!==undefined && {boxStart}),...(boxSpan!==undefined && {boxSpan})},{explicit:true,unlockClip:clip});
+      if(!joinPlan || selected!==clip || !owner.includes(clip) || videoLocked(owner,clip)) return;
+      speedInspectorClip=undefined;
+      commitJoinedBox(joinPlan);
+      preview(clip,'轨道预览'); renderLists();
+    } catch(error) {say(error.message);}
+    return;
+  }
   const seconds=voice?.seconds ?? clip.videoWindow ?? clip.videoDuration ?? slot.span;
   try {
     const decision=await decideCandidateSpeed(clip,seconds,owner,{explicit:true,unlock:true});
@@ -5323,9 +5494,22 @@ $('#material-add-form').addEventListener('submit', (event) => {
   event.preventDefault();
   const items = materialToAdd;
   const value = $('#material-add-target').value;
-  const shot = value === 'new' ? undefined : shots[Number(value)];
   $('#material-add-dialog').close();
-  if (items && (value === 'new' || shot)) addLibraryMaterials(items, shot);
+  if (!items) return;
+  if (value.startsWith('join:')) {
+    const [, shotIdx, clipIdx, side] = value.split(':');
+    const shot = shots[Number(shotIdx)];
+    const anchor = shot?.[Number(clipIdx)];
+    if (shot && anchor) {
+      const lanes = window.candidateVideoLanes(shot);
+      const lane = lanes[shot.indexOf(anchor)];
+      const slot = shotVideoSlot(shot);
+      addLibraryMaterials(items, shot, Number(shotIdx), lane, slot && { ...slot, joinClip: anchor, joinSide: side || 'after' }, true);
+    }
+    return;
+  }
+  const shot = value === 'new' ? undefined : shots[Number(value)];
+  if (value === 'new' || shot) addLibraryMaterials(items, shot);
 });
 async function importDroppedMaterials(files, place) {
   if (operation || mode !== 'montage' || !files.length) return;
@@ -5349,15 +5533,23 @@ async function importDroppedMaterials(files, place) {
     const visualClips=new Map();
     const dropShot=place?.shot ?? (place?.videoSlot && shots[place.targetIndex]);
     const shotSlot=destination==='visual' && !place?.videoSlot && dropShot ? shotVideoSlot(dropShot) : undefined;
+    let joinPlan;
     if(destination==='visual') {
       for(const asset of assets) if(asset.kind!=='audio') visualClips.set(asset,candidate(asset));
-      if(!await fitDroppedClips([...visualClips.values()],dropShot,place.videoSlot ?? shotSlot)) return;
+      if(place?.videoSlot?.joinClip && dropShot && visualClips.size) {
+        if(dropShot.length+visualClips.size>maxCandidates) {
+          warnings.push('已达到分镜或候选数量上限。');
+          return;
+        }
+        joinPlan=await planJoinedBox(dropShot,[...visualClips.values()],place.targetLane,place.videoSlot);
+        if(!joinPlan) return;
+      } else if(!await fitDroppedClips([...visualClips.values()],dropShot,place.videoSlot ?? shotSlot)) return;
     }
     let audioTrack = place?.track;
     for (const asset of assets) {
       if (materialAliases.has(asset.id)) asset.name = materialAliases.get(asset.id).name;
       const shot = place?.shot ?? (place?.videoSlot && shots[place.targetIndex]);
-      if (destination === 'visual' && (shot ? shot.length >= maxCandidates : shots.length >= maxShots)) {
+      if (destination === 'visual' && !joinPlan && (shot ? shot.length >= maxCandidates : shots.length >= maxShots)) {
         warnings.push('已达到分镜或候选数量上限。');
         break;
       }
@@ -5375,7 +5567,9 @@ async function importDroppedMaterials(files, place) {
         currentMaterialBin().ids.add(asset.id);
         if (!library) {
           const clip = visualClips.get(asset);
-          if (shot) {
+          if (joinPlan) {
+            added.push(clip);
+          } else if (shot) {
             trackExpansion.get(shot)?.delete('body');
             const slot=added.length && place.videoSlot?.gap ? {...place.videoSlot,gap:undefined,anchor:undefined} : place.videoSlot;
             appendVideoClips(shot, [clip], added.length ? undefined : place.targetLane,slot);
@@ -5390,6 +5584,10 @@ async function importDroppedMaterials(files, place) {
           added.push(clip);
         }
       }
+    }
+    if (joinPlan) {
+      trackExpansion.get(dropShot)?.delete('body');
+      commitJoinedBox(joinPlan);
     }
     if (place?.audioRole) { renderMusic(); renderNarration(); renderWholeTracks(); }
     if (added.length) preview(added[0], '轨道预览');
@@ -5435,7 +5633,7 @@ for (const type of ['dragover', 'drop']) {
 const tracksPanel = $('#timeline-tracks-panel');
 tracksPanel.addEventListener('dragover', (event) => {
   const place = materialDropAt(event);
-  highlightMaterialDrop(place?.target,place?.highlight);
+  highlightMaterialDrop(place?.target,place?.highlight,place?.joinSide);
   timeline.previewLibrarySlot(place);
   if (!place) return;
   event.preventDefault();
@@ -5658,14 +5856,34 @@ async function matchNarrationDuration(shot,clip) {
   if (!state.segmented) {say('请先选择分段式口播。');return;}
   if (shot && (!shots.includes(shot) || (clip && !shot.includes(clip)))) return;
   let changed=0, matched=0, withoutVoice=0, empty=0, rejected=0, protectedCount=0, firstError;
-  const pending=[];
+  const pending=[], pendingGroups=[];
+  const layout=window.draftTimeline.timing(state,window.candidatePlaybackSeconds,id=>editAssets.get(id),selected);
   const groupIndices=shot ? [shots.indexOf(shot)] : shots.keys();
   for (const index of groupIndices) {
     const group=shots[index], target=segmentVoiceMatchTarget(state,index);
     if (!group.length) {empty++;continue;}
     if (!target) {withoutVoice++;continue;}
+    const lanes=window.candidateVideoLanes(group);
+    const handledGroups=new Set();
     for (const candidate of clip ? [clip] : group) {
       if(videoLocked(group,candidate)) continue;
+      const lane=lanes[group.indexOf(candidate)];
+      const members=candidate.videoGroup ? window.laneBoxMembers(group,candidate,lane) : [];
+      if(members.length>1) {
+        const key=lane+'/'+candidate.videoGroup;
+        if(handledGroups.has(key)) continue;
+        handledGroups.add(key);
+        try {
+          if(members.every(m=>m.speedMode==='manual')) { protectedCount+=members.length; continue; }
+          const joinPlan=await planJoinedBox(group,[],lane,{...layout,joinClip:members[0],boxStart:layout.starts[index],boxSpan:target.seconds},{explicit:true});
+          if(joinPlan===null) {say(window.editorMessages.videoSpeed.cancelled);return;}
+          pendingGroups.push({group,members,joinPlan});
+        } catch(error) {
+          rejected++;
+          firstError ??= error.message;
+        }
+        continue;
+      }
       try {
         if(candidate.speedMode==='manual') { protectedCount++; continue; }
         const decision=candidate.asset.kind==='image' ? undefined : await decideCandidateSpeed(candidate,target.seconds,group,{explicit:true});
@@ -5677,6 +5895,13 @@ async function matchNarrationDuration(shot,clip) {
       }
     }
   }
+  for(const {group,members,joinPlan} of pendingGroups) {
+    if(!shots.includes(group) || members.some(m=>!group.includes(m)) || videoLocked(group,members[0])) continue;
+    try {
+      if(commitJoinedBox(joinPlan)) changed++;
+      matched+=members.length;
+    } catch(error) {rejected++;firstError ??= error.message;}
+  }
   for(const {group,candidate,seconds,decision} of pending) {
     if(!shots.includes(group) || !group.includes(candidate) || videoLocked(group,candidate)) continue;
     try {
@@ -5685,7 +5910,7 @@ async function matchNarrationDuration(shot,clip) {
     } catch(error) {rejected++;firstError ??= error.message;}
   }
   if (changed) {
-    if(selected && pending.some(row=>row.candidate===selected)) preview(selected,'轨道预览');
+    if(selected && (pending.some(row=>row.candidate===selected) || pendingGroups.some(row=>row.members.includes(selected)))) preview(selected,'轨道预览');
     renderLists();
   }
   const target=shot && segmentVoiceMatchTarget(state,shots.indexOf(shot));
@@ -6052,7 +6277,16 @@ function createSourceCommit(clip, sessionActive) {
     Object.assign(clip,annotations,{start,end,asset:render ? namedRender(prepared,source) : source});
     if (render) { clip.sourceEdit=nextEdit; delete clip.ranges; }
     else { clip.ranges=ranges; delete clip.sourceEdit; }
-    applyRate();
+    const lanes = window.candidateVideoLanes(owner), lane = lanes[owner.indexOf(clip)];
+    const boxMembers = autoFitSpeed && clip.videoGroup ? window.laneBoxMembers(owner, clip, lane) : [];
+    if (boxMembers.length > 1) {
+      const boxSlot = shotVideoSlot(owner);
+      const joinPlan = boxSlot && await planJoinedBox(owner, [], lane, { ...boxSlot, joinClip: clip });
+      if (joinPlan) commitJoinedBox(joinPlan);
+      else applyRate();
+    } else {
+      applyRate();
+    }
     preview(clip,'轨道预览'); renderLists();
     return true;
   };
@@ -6077,6 +6311,13 @@ cutEditor = window.createCutTrackEditor({
     const shot=shots[index] ?? [];
     const clip={...candidate(asset),...range};
     if(dropped) {
+      if(videoSlot?.joinClip && shots[index]) {
+        const joinPlan=await planJoinedBox(shot,[clip],targetLane,videoSlot);
+        if(!joinPlan) return false;
+        editAssets.set(asset.id,asset);
+        commitJoinedBox(joinPlan);
+        return true;
+      }
       const slot=videoSlot ?? shotVideoSlot(shot);
       if(!await fitDroppedClips([clip],shot,slot)) return false;
       if(slot && !videoSlot) {
@@ -6187,8 +6428,9 @@ timeline = window.mountEditTimeline($('#timeline-clock'), {
     if (operation) return false;
     const error = candidatePlacementError(clip, target, source, targetClip, targetLane, videoStart, videoSlot);
     if (error) throw Error(error);
+    const sameBoxReorder = source === target && targetClip && clip.videoGroup && clip.videoGroup === targetClip.videoGroup;
     const decisions=[];
-    for(const [item,owner,destination] of [[clip,target,targetClip],[targetClip,source,clip]]) {
+    if (!sameBoxReorder) for(const [item,owner,destination] of [[clip,target,targetClip],[targetClip,source,clip]]) {
       if(!item || item.asset.kind!=='video' || item.speedMode==='manual' || item.speedMode==='legacy') continue;
       const width=displayedWidths?.[shots.indexOf(owner)];
       const span=destination ? destination.videoWindow ?? destination.videoDuration ?? width : videoDuration ?? videoSlot?.span ?? width;
@@ -6201,7 +6443,27 @@ timeline = window.mountEditTimeline($('#timeline-clock'), {
     const stale=candidatePlacementError(clip,target,source,targetClip,targetLane,videoStart,videoSlot);
     if(stale) throw Error(stale);
     if (source === target) window.pinCandidateLanes(source);
-    if (targetClip) {
+    if (sameBoxReorder) {
+      const lanes = window.candidateVideoLanes(source);
+      const lane = lanes[source.indexOf(clip)];
+      const members = window.laneBoxMembers(source, clip, lane);
+      const prefOwner = window.candidatePreferenceOwner(source, clip);
+      const groupPref = prefOwner?.batchPreference;
+      const a = members.indexOf(clip), b = members.indexOf(targetClip);
+      if (a >= 0 && b >= 0) {
+        let cursor = members[0].videoStart ?? displayedWidths?.slice(0, shots.indexOf(source)).reduce((s, w) => s + w, 0) ?? 0;
+        [members[a], members[b]] = [members[b], members[a]];
+        for (const member of members) {
+          member.videoStart = cursor;
+          cursor += window.pictureSpan(member, displayedWidths?.[shots.indexOf(source)] ?? member.videoDuration ?? 0);
+          delete member.batchPreference;
+        }
+        if (groupPref && groupPref !== 'normal') members[0].batchPreference = groupPref;
+      }
+      const sa = source.indexOf(clip), sb = source.indexOf(targetClip);
+      [source[sa], source[sb]] = [source[sb], source[sa]];
+      timeline.refresh();
+    } else if (targetClip) {
       [clip.videoStart, targetClip.videoStart] = [targetClip.videoStart, clip.videoStart];
       [clip.videoFollowsShot, targetClip.videoFollowsShot] = [targetClip.videoFollowsShot, clip.videoFollowsShot];
       [clip.videoDuration, targetClip.videoDuration] = [targetClip.videoDuration, clip.videoDuration];
@@ -6211,8 +6473,8 @@ timeline = window.mountEditTimeline($('#timeline-clock'), {
       [clip.videoWindow, targetClip.videoWindow] = [targetClip.videoWindow, clip.videoWindow];
     }
     if (source === target) {
-      if (targetClip) [clip.videoLane, targetClip.videoLane] = [targetClip.videoLane, clip.videoLane];
-      else {
+      if (!sameBoxReorder && targetClip) [clip.videoLane, targetClip.videoLane] = [targetClip.videoLane, clip.videoLane];
+      else if (!sameBoxReorder) {
         if(clip.videoLane!==targetLane) delete clip.videoGroup;
         clip.videoLane = targetLane;
         if(videoSlot?.gap) fillVideoGap(videoSlot.anchor,videoSlot.gap,clip);
@@ -6274,6 +6536,26 @@ timeline = window.mountEditTimeline($('#timeline-clock'), {
     return true;
   },
   copyVoice:copyTimelineVoice, pasteVoice:pasteTimelineVoice,
+  joinBesideClip:(shot,clip,side='after')=>{
+    if(operation || !shots.includes(shot) || !shot.includes(clip) || videoLocked(shot,clip)) return;
+    const lanes=window.candidateVideoLanes(shot);
+    const lane=lanes[shot.indexOf(clip)];
+    const shotIndex=shots.indexOf(shot);
+    const slot=shotVideoSlot(shot);
+    const joinSlot=slot ? {...slot,joinClip:clip,joinSide:side} : undefined;
+    if(!joinSlot) return;
+    if(selectedMaterials.size) {
+      addLibraryMaterials([...selectedMaterials.values()],shot,shotIndex,lane,joinSlot,true);
+      return;
+    }
+    const remaining=maxCandidates-shot.length;
+    if(remaining<=0) {say('该分镜候选数量已达上限。');return;}
+    pick('visual',remaining,(assets)=>{
+      if(!assets.length) return;
+      const items=assets.map(asset=>({id:asset.id,kind:asset.kind,name:asset.name,clip:candidate(asset)}));
+      addLibraryMaterials(items,shot,shotIndex,lane,joinSlot,true);
+    });
+  },
   importShot:(shot,i)=>shot ? importCandidates(shot) : pick('visual',maxCandidates,(assets)=>{
     if(!assets.length) return;
     while(shots.length<=i) shots.push([]);
@@ -6413,6 +6695,21 @@ for (const viewport of [$('#timeline-clock'), shotViewport]) {
     if (cards) updateTrackScrollbar();
   });
 }
+function resolveTimelinePanViewport(event) {
+  const cut = event.target?.closest?.('#timeline-cut-editor');
+  if (cut && !cut.hidden) {
+    let node = event.target;
+    while (node && node !== cut.parentElement) {
+      if (node.scrollWidth > node.clientWidth + 1 && getComputedStyle(node).overflowX !== 'hidden') return node;
+      node = node.parentElement;
+    }
+  }
+  return activeTrackViewport();
+}
+bindWheelPan($('#timeline-tracks-panel'), resolveTimelinePanViewport, (viewport) => {
+  if (viewport === activeTrackViewport()) updateTrackScrollbar();
+});
+bindWheelPan(trackScrollbar, () => activeTrackViewport(), updateTrackScrollbar);
 bindWorkbenchButton('timeline-fit', () => timeline.fit());
 $('#track-height').addEventListener('change',()=>timeline.setHeight($('#track-height').value));
 $('#track-preview-axis').addEventListener('change',()=>timeline.refresh());

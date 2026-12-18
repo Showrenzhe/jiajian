@@ -622,6 +622,8 @@ window.mountEditTimeline = function (host, ctx) {
     matchDurationButton(d,state,index,clip);
     if (host.clientWidth) clipboardButtons(d,candidateNodes.get(clip),{index,time:clip.videoStart ?? shotTimes[index]});
     d.body.append(btn(clip.enabled===false ? '参与混剪' : '排除此候选',()=>{ctx.toggleClip(clip);d.wrapper.close();}),
+      btn('同框前插素材…',()=>{d.wrapper.close();ctx.joinBesideClip(shot,clip,'before');}),
+      btn('同框后接素材…',()=>{d.wrapper.close();ctx.joinBesideClip(shot,clip,'after');}),
       btn('候选包装',()=>{d.wrapper.close();editLayer({key:'local'});}),
       btn('变换、蒙版与关键帧',()=>{d.wrapper.close();ctx.editCandidateMotion(clip);}),
       btn('AI 前景抠像',()=>{d.wrapper.close();ctx.cutoutCandidate(clip);}),
@@ -1221,6 +1223,12 @@ window.mountEditTimeline = function (host, ctx) {
         b.onkeydown=event=>nudgeCandidate(event,b,clip,owner);
         if (clip.enabled===false) b.classList.add('sequence-disabled');
         if (clip===s.selected) b.classList.add('sequence-selected');
+        const boxMembers=clip.videoGroup ? window.laneBoxMembers(owner,clip,j) : [];
+        const boxPos=boxMembers.length>1 ? boxMembers.indexOf(clip) : -1;
+        if (boxPos>=0) {
+          b.dataset.videoGroup=clip.videoGroup;
+          b.dataset.groupOrder=boxPos===0 ? 'first' : boxPos===boxMembers.length-1 ? 'last' : 'middle';
+        }
         const seconds=clipSpan(clip);
         b.dataset.playbackDuration=String(seconds);
         b.dataset.timelineDuration=String(span);
@@ -1230,8 +1238,9 @@ window.mountEditTimeline = function (host, ctx) {
         const source=clip.sourceEdit?.asset ?? clip.asset;
         const label=clipHeader(clip.asset.name,clip.asset.kind,source.duration,detail,clip.sourceMuted,clip.speed ?? 1);
         b.replaceChildren(label);
+        const groupInfo=boxPos>=0 ? ' · 同框 '+(boxPos+1)+'/'+boxMembers.length : '';
         const original=source.kind==='video' && Number.isFinite(source.duration) ? ' · 原片 '+source.duration.toFixed(2)+' 秒' : '';
-        b.title=clip.asset.name+original+(clip.asset.kind==='video' ? ' · '+window.videoSpeedControls.describe(clip) : '')+' · 双击进入裁剪 · 轨道占用 '+summary(span)+' · '+(match ? detail : '候选时长 '+detail)+' · 拖至视频轨下方新建轨道，Alt＋上下键换轨，Alt＋左右键移动分镜中的候选';
+        b.title=clip.asset.name+groupInfo+original+(clip.asset.kind==='video' ? ' · '+window.videoSpeedControls.describe(clip) : '')+' · 双击进入裁剪 · 轨道占用 '+summary(span)+' · '+(match ? detail : '候选时长 '+detail)+' · 拖入素材左前插、右后接同框拼接，Alt＋拖入落到空轨，拖至视频轨下方新建轨道，Alt＋上下键换轨，Alt＋左右键移动分镜中的候选';
         b.setAttribute('aria-label',b.title);
         b.setAttribute('aria-haspopup','menu');
         b.setAttribute('aria-keyshortcuts','Shift+F10 Control+C Control+V Alt+ArrowLeft Alt+ArrowRight Alt+ArrowUp Alt+ArrowDown');
@@ -2232,6 +2241,12 @@ window.mountEditTimeline = function (host, ctx) {
       dropHint.removeAttribute('data-new-lane');
       return;
     }
+    if(slot.joinClip) {
+      placement.remove();
+      dropHint.dataset.newLane='';
+      dropHint.textContent='视频 '+(place.targetLane+1)+' · 同框'+(slot.joinSide==='before' ? '前插' : '后接')+' · 共 '+(place.joinCount ?? 2)+' 段按比例配速';
+      return;
+    }
     const track=place.target.closest('.sequence-content');
     placement.style.left=slot.start*timeScale+'px';
     placement.style.width=Math.max(2,slot.span*timeScale-2)+'px';
@@ -2245,7 +2260,8 @@ window.mountEditTimeline = function (host, ctx) {
     if(!track) return;
     let node=event.target.closest('[data-drop-shot]');
     let cell=candidateSlots.get(node);
-    const time=event.clientX ? (event.clientX-track.getBoundingClientRect().left)/timeScale : cell?.start;
+    const hasPointer=Number.isFinite(event.clientX) && event.clientX>0;
+    const time=hasPointer ? (event.clientX-track.getBoundingClientRect().left)/timeScale : cell?.start;
     if(!Number.isFinite(time) || time<0) return;
     const covers=cell=>cell && cell.start<=time && time<cell.start+cell.span;
     // Use edit intervals even in the two-pixel gap between painted buttons.
@@ -2256,9 +2272,29 @@ window.mountEditTimeline = function (host, ctx) {
     }
     const interval=referenceWindowAt(materialWindows ??= referenceWindows(null),time);
     let destination=track;
+    if(cell?.clip && hasPointer && !event.altKey && !track.parentElement.hasAttribute('data-track-locked')) {
+      const members=window.laneBoxMembers(cell.shot,cell.clip,cell.lane);
+      const firstStart=members[0].videoStart ?? shotTimes[cell.index];
+      const lastMember=members.at(-1);
+      const lastEnd=(lastMember.videoStart ?? shotTimes[cell.index])+window.pictureSpan(lastMember,widths[cell.index]);
+      const boxStart=firstStart, boxSpan=lastEnd-firstStart;
+      const incomingCount=fromLibrary && libraryDrag ? libraryDrag.material.items.length : 1;
+      const fps=lastState.fps || 30;
+      if(boxSpan<(members.length+incomingCount)/fps-1e-7) return;
+      const side=time<cell.start+cell.span/2 ? 'before' : 'after';
+      return {
+        target:node,
+        shot:cell.shot,
+        targetIndex:cell.index,
+        targetLane:cell.lane,
+        joinSide:side,
+        joinCount:members.length+incomingCount,
+        videoSlot:{start:boxStart,span:boxSpan,widths,starts:shotTimes,joinClip:cell.clip,joinSide:side},
+      };
+    }
     if(fromLibrary && libraryDrag) {
       if(cell?.clip) {
-        // Copy onto the first free lane below the pointer, keeping every existing clip in place.
+        // Alt-dragging onto an occupied clip copies onto the first free lane below.
         destination=libraryDrag.tracks.slice(cell.lane+1).find(lower=>
           !lower.parentElement.hasAttribute('data-track-locked') && !candidateSlots.get(nodeAt(lower))?.clip
         ) ?? libraryDrag.track;
@@ -2398,9 +2434,17 @@ window.mountEditTimeline = function (host, ctx) {
       if(lane<0) return;
       track=rows[lane]?.querySelector('.sequence-content');
     } else {
-      const i=positionAt(source.start).index+(event.key==='ArrowLeft'?-1:1);
-      if(i<0 || i>=lastState.shots.length) return;
-      pointer=shotTimes[i]+widths[i]/2;
+      const members=clip.videoGroup ? window.laneBoxMembers(owner,clip,lane) : [];
+      const sibling=members.length>1 ? members[members.indexOf(clip)+(event.key==='ArrowLeft'?-1:1)] : undefined;
+      const siblingNode=sibling && candidateNodes.get(sibling);
+      const siblingSlot=siblingNode && candidateSlots.get(siblingNode);
+      if(siblingSlot) {
+        pointer=siblingSlot.start+siblingSlot.span/2;
+      } else {
+        const i=positionAt(source.start).index+(event.key==='ArrowLeft'?-1:1);
+        if(i<0 || i>=lastState.shots.length) return;
+        pointer=shotTimes[i]+widths[i]/2;
+      }
     }
     for(const other of track?.querySelectorAll('[data-move-candidate]') ?? []) {
       const candidate=candidateSlots.get(other);

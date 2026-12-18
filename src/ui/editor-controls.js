@@ -45,6 +45,42 @@ function bindWheelZoom(element, onZoom) {
   }, { passive: false });
 }
 
+// Alt + wheel pans the timeline horizontally without dragging the bottom scrollbar.
+function bindWheelPan(element, resolveViewport = () => element, onPan = undefined) {
+  let pending = 0, frame, activeViewport;
+  element.addEventListener('wheel', (event) => {
+    if (!event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) {
+      pending = 0;
+      return;
+    }
+    const raw = Math.abs(event.deltaY) >= Math.abs(event.deltaX) ? event.deltaY : event.deltaX;
+    if (!raw) return;
+    const viewport = resolveViewport(event);
+    if (!viewport || !viewport.clientWidth) return;
+    event.preventDefault();
+    const mode = event.deltaMode;
+    const unit = mode === WheelEvent.DOM_DELTA_PAGE ? Math.max(120, viewport.clientWidth * 0.85)
+      : mode === WheelEvent.DOM_DELTA_LINE ? 48 : 1;
+    pending += raw * unit;
+    activeViewport = viewport;
+    if (frame !== undefined) return;
+    frame = requestAnimationFrame(() => {
+      frame = undefined;
+      const delta = pending;
+      pending = 0;
+      if (!activeViewport?.clientWidth || !delta) return;
+      const maxScroll = Math.max(0, activeViewport.scrollWidth - activeViewport.clientWidth);
+      if (maxScroll <= 0) return;
+      const next = Math.max(0, Math.min(maxScroll, activeViewport.scrollLeft + delta));
+      if (next !== activeViewport.scrollLeft) {
+        document.querySelector('#video-track-menu:popover-open')?.hidePopover();
+        activeViewport.scrollLeft = next;
+        onPan?.(activeViewport);
+      }
+    });
+  }, { passive: false });
+}
+
 function setupTabs(tablist, onChange) {
   const tabs = [...tablist.querySelectorAll('[role="tab"]')];
   const segmented = tablist.classList.contains('p-segmented');

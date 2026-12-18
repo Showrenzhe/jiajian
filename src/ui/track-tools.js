@@ -246,6 +246,69 @@
     return shot.find((item,index) => item.enabled !== false && item.videoGroup === clip.videoGroup && lanes[index] === lane) ?? clip;
   }
 
+  function clipSourceSeconds(clip) {
+    if (clip?.asset?.kind === 'image') {
+      return Math.max(0.1, clip.videoDuration ?? clip.matchedDuration ?? clip.end ?? 3);
+    }
+    const retained = clip?.ranges?.reduce((sum, r) => sum + (r.end - r.start), 0) ?? ((clip?.end ?? 0) - (clip?.start ?? 0));
+    return Math.max(0, retained - (clip?.look?.head ?? 0) - (clip?.look?.tail ?? 0));
+  }
+
+  function laneBoxMembers(shot, targetClip, lane) {
+    if (!targetClip || !Array.isArray(shot) || !shot.includes(targetClip)) return targetClip ? [targetClip] : [];
+    if (!targetClip.videoGroup) return [targetClip];
+    const lanes = candidateVideoLanes(shot);
+    const resolvedLane = lane ?? lanes[shot.indexOf(targetClip)];
+    const members = shot.filter((clip, index) => clip.videoGroup === targetClip.videoGroup && lanes[index] === resolvedLane);
+    return members.length ? members.sort((a, b) => (a.videoStart ?? 0) - (b.videoStart ?? 0)) : [targetClip];
+  }
+
+  function proportionalBoxWindows(clips, boxStart, boxSpan, fps = 30) {
+    const count = Array.isArray(clips) ? clips.length : 0;
+    const minSpan = 1 / (Number.isFinite(fps) && fps > 0 ? fps : 30);
+    if (!count || !Number.isFinite(boxStart) || !Number.isFinite(boxSpan) || boxSpan < count * minSpan - 1e-7) {
+      throw RangeError('当前分镜时长过短，无法在同框内继续拆分片段。');
+    }
+    if (count === 1) return [{ clip: clips[0], start: boxStart, span: boxSpan }];
+    const weights = clips.map(clip => {
+      if (clip?.speedMode === 'manual' && clip?.asset?.kind === 'video') {
+        return Math.max(minSpan, clipSourceSeconds(clip) / (clip.speed || 1));
+      }
+      return Math.max(minSpan, clipSourceSeconds(clip));
+    });
+    const totalWeight = weights.reduce((sum, w) => sum + w, 0);
+    let spans = weights.map(w => totalWeight > 0 ? boxSpan * (w / totalWeight) : boxSpan / count);
+    if (spans.some(s => s < minSpan)) {
+      const locked = new Array(count).fill(false);
+      let remainingSpan = boxSpan;
+      let settled = false;
+      while (!settled) {
+        settled = true;
+        const freeWeight = weights.reduce((sum, w, i) => locked[i] ? sum : sum + w, 0);
+        const freeCount = locked.filter(v => !v).length;
+        for (let i = 0; i < count; i++) {
+          if (locked[i]) continue;
+          const share = freeWeight > 0 ? remainingSpan * (weights[i] / freeWeight) : (freeCount > 0 ? remainingSpan / freeCount : minSpan);
+          if (share < minSpan - 1e-12) {
+            spans[i] = minSpan;
+            locked[i] = true;
+            remainingSpan = Math.max(0, remainingSpan - minSpan);
+            settled = false;
+          } else {
+            spans[i] = share;
+          }
+        }
+      }
+    }
+    let cursor = boxStart;
+    return clips.map((clip, index) => {
+      const start = cursor;
+      const span = index === count - 1 ? Math.max(minSpan, boxStart + boxSpan - cursor) : spans[index];
+      cursor += span;
+      return { clip, start, span };
+    });
+  }
+
   function joinedVideoSequence(shot,focus) {
     if(!focus?.videoGroup) return [];
     const variants=shot.filter(clip=>Boolean(clip.mirror)===Boolean(focus.mirror));
@@ -294,7 +357,7 @@
   }
 
   const tools = { normalizeTimelineMarkers, splitRanges, candidateVideoLanes, pinCandidateLanes, minVideoSpeed, fitVideoSpeed, videoSpeedDecision, applyVideoSpeedDecision, placedVideoSpeed, sampleVideoRate, shouldRetimeVideo, nativeVideoRate, pictureSpan, videoLaneCells, emptyVideoCells,
-    pictureCutWindows, reservedVideoCells, normalizeVideoGaps, videoGroupLeaders, candidatePreferenceOwner, joinedVideoSequence, soloLaneSequence, usesPlacedVideoSource };
+    pictureCutWindows, reservedVideoCells, normalizeVideoGaps, videoGroupLeaders, candidatePreferenceOwner, clipSourceSeconds, laneBoxMembers, proportionalBoxWindows, joinedVideoSequence, soloLaneSequence, usesPlacedVideoSource };
   if (typeof module === 'object' && module.exports) module.exports = tools;
   else Object.assign(window, tools);
 })();

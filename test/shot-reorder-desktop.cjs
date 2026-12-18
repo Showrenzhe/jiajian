@@ -624,9 +624,41 @@ async function check() {
     const firstCandidate=cell(0,0)+'[data-move-candidate]';
     const libraryType='application/x-sd-workbench-material',copyBefore=await read(clips);
     const lockThird='[data-control-key="vis2"] [data-track-action="locked"]';
-    await dragLibraryItem(wc,await center(redTile),()=>center(firstCandidate),libraryType,async()=>{
-      assert.equal(await read(query(cell(0,2)+'.sequence-empty')+'.dataset.materialDrop'),'active','占用格下方首个空位在第三轨');
+    // Normal drag onto left/right halves of an occupied storyboard box joins clips inside the same box proportionally.
+    await dragLibraryItem(wc,await center(greenTile),async()=>{
+      const box=await bounds(firstCandidate);
+      return {x:box.x+box.width*.75,y:box.y+box.height/2};
+    },libraryType,async()=>{
+      assert.equal(await read(query(firstCandidate)+'.dataset.joinSide'),'after','拖到占用分镜框右半边应提示同框后接');
     });
+    const sameBoxCells='document.querySelectorAll('+JSON.stringify(cell(0,0)+'[data-move-candidate]')+').length';
+    await wait(sameBoxCells+'===2','同一分镜框内应并排显示两段拼接素材');
+    const joinedAfter=(await loadProject(await saveAs('同框右半边后接'))).config.shots[0].filter(c=>!c.videoLane);
+    assert.equal(joinedAfter.length,2);
+    assert.equal(joinedAfter[0].videoGroup,joinedAfter[1].videoGroup);
+    assert.ok(Math.abs(joinedAfter[0].speed-joinedAfter[1].speed)<1e-6,'同框两段视频按比例分配时长后拥有相同自然倍速');
+    assert.ok(Math.abs(joinedAfter[0].videoDuration+joinedAfter[1].videoDuration-durations[0])<1e-6,'同框两段总时长精确等于该分镜时窗');
+    await click('#track-undo');await wait(sameBoxCells+'===1','一次撤销恢复单段分镜框');
+    assert.deepEqual(await read(clips),copyBefore);
+
+    await dragLibraryItem(wc,await center(greenTile),async()=>{
+      const box=await bounds(firstCandidate);
+      return {x:box.x+box.width*.25,y:box.y+box.height/2};
+    },libraryType,async()=>{
+      assert.equal(await read(query(firstCandidate)+'.dataset.joinSide'),'before','拖到占用分镜框左半边应提示同框前插');
+    });
+    await wait(sameBoxCells+'===2','左半边拖入也应并排组成同框双素材');
+    const joinedBefore=await loadProject(await saveAs('同框左半边前插'));
+    const beforePair=joinedBefore.config.shots[0].filter(c=>!c.videoLane);
+    assert.equal(path.basename(joinedBefore.assets.get(beforePair[0].id).path),path.basename(refillGreen),'左半边拖入的素材应排在分镜框前边');
+    assert.ok(beforePair[0].videoStart<beforePair[1].videoStart);
+    await click('#track-undo');await wait(sameBoxCells+'===1','撤销同框前插');
+    assert.deepEqual(await read(clips),copyBefore);
+
+    // Alt + drag onto an occupied clip keeps the escape hatch to drop onto the first free lane below.
+    await dragLibraryItem(wc,await center(redTile),()=>center(firstCandidate),libraryType,async()=>{
+      assert.equal(await read(query(cell(0,2)+'.sequence-empty')+'.dataset.materialDrop'),'active','按住 Alt 拖到占用格时下方首个空位在第三轨');
+    },false,1);
     await wait(clipNamed(cell(0,2),longVideo)+' && '+clipNamed(firstCandidate,longVideo),'同一素材在同镜可同时放在第一和第三轨');
     await click('#track-undo');await wait('!!'+query(cell(0,2)+'.sequence-empty'),'撤销只移除素材库新加的片段');
     assert.deepEqual(await read(clips),copyBefore);
@@ -634,7 +666,7 @@ async function check() {
     await click(lockThird);await wait(query(lockThird)+'.getAttribute("aria-pressed")==="true"','锁定第三轨');
     await dragLibraryItem(wc,await center(redTile),()=>center(firstCandidate),libraryType,async()=>{
       await wait(query(zone)+'.dataset.materialDrop==="active" && !!'+query(zone+' .candidate-new-placement'),'跳过锁定的空轨，在新增第四轨预览');
-    });
+    },false,1);
     await wait(clipNamed(cell(0,3),longVideo)+' && '+rows+'===4','已占用的目标下方没有可用轨时新增一轨');
     await click('#track-undo');await wait(rows+'===3','撤销自动新增的视频轨');
     await click(lockThird);
