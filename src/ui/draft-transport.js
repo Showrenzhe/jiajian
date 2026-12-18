@@ -153,7 +153,7 @@
     const ranges=[];
     retained.visit(0,length,false,(start,end)=>ranges.push({start,end}));
     return {clip,originalMaterialId,speed,speedMode:clip.speedMode,speedOverflow:clip.speedOverflow,autoFitSpeed:clip.autoFitSpeed,
-      videoWindow:clip.videoWindow,videoDuration:clip.videoDuration,
+      videoGroup:clip.videoGroup,videoFit:clip.videoFit,videoWindow:clip.videoWindow,videoDuration:clip.videoDuration,
       matchedDuration:clip.matchedDuration,start:ranges[0]?.start ?? clip.start,sourceDuration:length,duration:length/speed,
       candidateStart:clip.start,retainedRanges:ranges.length>1 ? ranges : undefined,shotDuration};
   }
@@ -202,11 +202,13 @@
     const hasSegmentVoice=voiceRows.some(row=>row>=0);
     const sourceWidths=Array.from({length:shots.length || 3},(_,i)=>{
       const clip=chosen(shots[i],focus,state);
+      const joined=clip?.videoGroup ? joinedVideoSequence(shots[i],clip) : [];
+      const groupSpan=joined.length>1 ? joined.reduce((sum,item)=>sum+(item.videoWindow ?? item.videoDuration ?? clipSpan(item)),0) : 0;
       const row=voiceRows[i] ?? -1;
       const speech=row<0 ? 0 : state.voiceDuration(i,row)+state.voiceOffset(i,row);
       const fixed=settings[i]?.duration;
       const duration=clip?.videoFit==='hold' ? fixed ?? clip.matchedDuration : clip?.matchedDuration ?? fixed;
-      return (priority==='voice' && speech) || duration || (clip && clipSpan(clip)) || speech || 3;
+      return (priority==='voice' && speech) || duration || groupSpan || (clip && clipSpan(clip)) || speech || 3;
     });
     const hasPictures=shots.some(shot=>chosen(shot,focus,state));
     const useVoiceClock=state.narrationTrim && priority==='picture' && hasPictures && (hasSegmentVoice || (!segmented && (wholeDuration || wholeVoice?.subtitles)));

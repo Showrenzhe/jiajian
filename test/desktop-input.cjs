@@ -5,7 +5,7 @@ if (process.type === 'browser' && process.env.JIAJIAN_TEST_SCREENSHOT) require('
 const assert = require('node:assert/strict');
 const { setTimeout: delay } = require('node:timers/promises');
 
-async function dragLibraryItem(contents, source, target, mimeType, hover, cancel=false) {
+async function dragLibraryItem(contents, source, target, mimeType, hover, cancel=false, modifiers=0) {
   const client = contents.debugger;
   const send = (method, params) => client.sendCommand('Input.' + method, params);
   let data,point=source;
@@ -21,9 +21,9 @@ async function dragLibraryItem(contents, source, target, mimeType, hover, cancel
     while (!data && Date.now() < end) await delay(20);
     assert.ok(data?.items.some(item => item.mimeType === mimeType), '素材库应发起原生拖放 ' + mimeType);
     point=typeof target==='function' ? await target() : target;
-    for (const type of ['dragEnter','dragOver']) await send('dispatchDragEvent', { type, x:point.x, y:point.y, data });
+    for (const type of ['dragEnter','dragOver']) await send('dispatchDragEvent', { type, x:point.x, y:point.y, data, modifiers });
     await hover();
-    await send('dispatchDragEvent', { type:cancel?'dragCancel':'drop', x:point.x, y:point.y, data });
+    await send('dispatchDragEvent', { type:cancel?'dragCancel':'drop', x:point.x, y:point.y, data, modifiers });
   } finally {
     client.off('message', capture);
     await send('dispatchMouseEvent', { type:'mouseReleased', x:point.x, y:point.y, button:'left', clickCount:1 });

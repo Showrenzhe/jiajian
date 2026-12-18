@@ -136,6 +136,16 @@ async function run() {
     await settled();
     assert.equal((await track(ruler.x)).scale, reduced.scale, '普通滚轮应保留时间刻度');
 
+    // Alt + wheel pans the timeline horizontally and syncs the bottom scrollbar without changing zoom.
+    const beforePan = await track(ruler.x);
+    await wheel(ruler, 180, 1);
+    await until(async () => (await track(ruler.x)).left > beforePan.left + 40, 'Alt 加滚轮下滚应向右平移时间线');
+    const pannedRight = await track(ruler.x);
+    assert.equal(pannedRight.scale, beforePan.scale, 'Alt 加滚轮不应改变缩放刻度');
+    assert.ok(Math.abs(pannedRight.left - pannedRight.bar) <= 2, 'Alt 加滚轮应同步底部横向滚动条');
+    await wheel(ruler, -180, 1);
+    await until(async () => Math.abs((await track(ruler.x)).left - beforePan.left) <= 2, 'Alt 加滚轮上滚应向左移回原位置');
+
     // Select a card in the middle of the scrollable library before it reflows.
     const sample = '#material-list li:nth-child(11)';
     await read(`document.querySelector('${sample}').scrollIntoView({block:'center'});

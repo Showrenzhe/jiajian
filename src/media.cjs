@@ -662,11 +662,35 @@ function nearestPictureFrame(seconds, fps) {
   return Math.round(seconds * fps + 1e-7);
 }
 
-function alignSpeechPlacement(source, clock, fps) {
+function alignSpeechPlacement(source, clock, fps, sequence = undefined) {
   if (!clock || source.videoStart === undefined || source.videoFollowsShot === false) return source;
   const offset = source.videoStart - clock.originalStart;
   const window = source.videoWindow ?? source.videoDuration;
   const sameFrame = (a,b) => nearestPictureFrame(a, fps) === nearestPictureFrame(b, fps);
+  if (sequence && sequence.length > 1 && clock.originalSpan > 0 && clock.span > 0
+      && sequence.every(item => item.videoStart !== undefined && item.videoFollowsShot !== false)) {
+    const firstStart = sequence[0].videoStart;
+    const last = sequence.at(-1);
+    const lastWindow = last.videoWindow ?? last.videoDuration;
+    if (lastWindow !== undefined && sameFrame(firstStart, clock.originalStart)
+        && sameFrame(last.videoStart + lastWindow, clock.originalStart + clock.originalSpan)) {
+      const idx = sequence.indexOf(source);
+      if (idx >= 0) {
+        const ratio = clock.span / clock.originalSpan;
+        const relStart = (source.videoStart - firstStart) * ratio;
+        const nextRelStart = idx === sequence.length - 1 ? clock.span : (sequence[idx + 1].videoStart - firstStart) * ratio;
+        const memberSpan = Math.max(1 / fps, nextRelStart - relStart);
+        const result = { ...source, videoStart: Math.max(0, clock.start + relStart) };
+        if (source.videoWindow !== undefined) result.videoWindow = memberSpan;
+        else result.videoDuration = memberSpan;
+        if (source.autoFitSpeed && source.asset.kind === 'video' && !fixedSpeedPolicy(source)) {
+          result.speed = source.sourceDuration / memberSpan;
+          result.duration = memberSpan;
+        }
+        return result;
+      }
+    }
+  }
   const fillsShot = window !== undefined && sameFrame(source.videoStart, clock.originalStart)
     && sameFrame(source.videoStart + window, clock.originalStart + clock.originalSpan);
   // Older drafts may omit the binding flag. The entire fitted shot window is
@@ -989,9 +1013,19 @@ function planMontage(config, catalog, random = undefined, batchLimit = maxMontag
       else if (alignment === 'reference') clips = fitReferenceWhole(clips, wholeDuration, config.fps,pools,speedOptions);
       else clips = fitWholeVoice(clips, pools, wholeDuration, config.fps,speedOptions);
     } else {
-      const frames = pictureFrames(clips.map(clip => clip.shotDuration ?? clip.duration), config.fps);
+      const shotPictureSpan = (clip) => {
+        if (clip.shotDuration !== undefined) return clip.shotDuration;
+        if (clip.videoGroup && clip.videoFollowsShot === true) {
+          const seq = joinedVideoSequence(allSourcePictures[clip.shotIndex], fullSourceShots[clip.shotIndex][indices[clip.shotIndex]]);
+          if (seq.length > 1 && seq.every(m => m.videoFollowsShot === true)) {
+            return seq.reduce((sum, m) => sum + (m.videoWindow ?? m.videoDuration ?? m.duration), 0);
+          }
+        }
+        return clip.duration;
+      };
+      const frames = pictureFrames(clips.map(shotPictureSpan), config.fps);
       clips = clips.map((clip, index) => {
-        const duration = clip.shotDuration ?? clip.duration;
+        const duration = shotPictureSpan(clip);
         const outputFrames = frames[index];
         const timed=checkSpeedWindow(clip,pools[index],duration,speedOptions);
         if (fixedSpeedPolicy(timed)) return fixedSpeedVisuals(timed,pools[index],duration,outputFrames,config.fps);
@@ -1033,11 +1067,11 @@ function planMontage(config, catalog, random = undefined, batchLimit = maxMontag
       const soloSequence=soloLaneSequence(pool,full,controls,shotSpan);
       const sequence=soloSequence.length ? soloSequence : joinedVideoSequence(pool,full);
       const clock = placementClocks?.get(clip.shotIndex);
-      clip = alignSpeechPlacement(clip,clock,config.fps);
+      clip = alignSpeechPlacement(clip,clock,config.fps,sequence);
       const fillWindow=clip.videoWindow!==undefined && clip.outputDuration<clip.videoWindow-1e-7;
       if(!sequence.length && clip.videoFit!=='hold' && !fillWindow && !(clip.videoGaps?.length && clip.outputDuration===0)) return clip;
       function fitPicture(source,owner) {
-        source = alignSpeechPlacement(source,clock,config.fps);
+        source = alignSpeechPlacement(source,clock,config.fps,sequence);
         const videoDuration=pictureSpan(source,shotSpan);
         const {outputFrames}=withOutputFrames(source,videoDuration,config.fps);
         const timed=owner.speedOverflow ? {...source,speed:owner.speed,speedOverflow:owner.speedOverflow,duration:source.sourceDuration/owner.speed} : source;

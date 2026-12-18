@@ -471,3 +471,19 @@ test('live playback applies mute to physical video rows in both picture and narr
   state.muted=new Set([3]);
   assert.deepEqual(levels('voice',moved),[['moved',0],['other',71]]);
 });
+
+test('proportionalBoxWindows allocates equal natural playback speed across multi-clip storyboard boxes', () => {
+  const { proportionalBoxWindows, laneBoxMembers, placedVideoSpeed } = require('../src/ui/track-tools.js');
+  const first = { asset: { id: 'a', kind: 'video' }, start: 0, end: 2 };
+  const second = { asset: { id: 'b', kind: 'video' }, start: 0, end: 4 };
+  const windows = proportionalBoxWindows([first, second], 3, 4.5, 30);
+  assert.equal(windows.length, 2);
+  assert.ok(Math.abs(windows[0].start - 3) < 1e-9);
+  assert.ok(Math.abs(windows[0].span - 1.5) < 1e-9);
+  assert.ok(Math.abs(windows[1].start - 4.5) < 1e-9);
+  assert.ok(Math.abs(windows[1].span - 3) < 1e-9);
+  Object.assign(first, { videoLane: 0, videoGroup: 'g1', videoStart: windows[0].start, videoDuration: windows[0].span, videoFit: 'hold', autoFitSpeed: true });
+  Object.assign(second, { videoLane: 0, videoGroup: 'g1', videoStart: windows[1].start, videoDuration: windows[1].span, videoFit: 'hold', autoFitSpeed: true });
+  assert.ok(Math.abs(placedVideoSpeed(first) - placedVideoSpeed(second)) < 1e-9, 'both clips receive identical proportional speed');
+  assert.deepEqual(laneBoxMembers([second, first], second, 0), [first, second]);
+});

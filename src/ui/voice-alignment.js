@@ -127,6 +127,7 @@
     const {range,choices,report}=options ?? {};
     const asset=picture.asset ?? picture.clip?.asset;
     if (!range || !asset || asset.kind!=='video' || !(target>0) || picture.speedMode==='legacy' || fixedSpeedPolicy(picture)) return picture;
+    if (picture.videoGroup && (picture.videoFit==='hold' || picture.videoWindow!==undefined)) return picture;
     const existing=picture.videoWindow ?? (picture.autoFitSpeed ? picture.videoDuration : undefined) ?? picture.matchedDuration;
     if (picture.speedMode==='auto' && Math.abs(target-existing)<1e-7) return picture;
     const sourceSeconds=picture.sourceDuration ?? picture.duration*(picture.speed ?? 1);
